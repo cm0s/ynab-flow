@@ -68,6 +68,11 @@ The hosted app uses one shared database and allows one Supabase Auth user.
    dependencies, runs `alembic upgrade head`, then binds Uvicorn to Render's port.
    For a legacy HS256 Supabase project, also add `SUPABASE_JWT_SECRET` in Render;
    current ES256/RS256 projects use public signing keys automatically.
+   To enter the Claude API key in the app (Settings → AI) instead of in Render,
+   also set `SETTINGS_ENCRYPTION_KEY`, generated with
+   `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+   The key is stored encrypted in the database; keep the secret, or a saved key
+   must be entered again.
 4. In GitHub repository Settings → Secrets and variables → Actions, add:
    - `VITE_API_URL`: your Render service URL, e.g. `https://ynab-flow.onrender.com`
    - `VITE_SUPABASE_URL`: the same Supabase project URL

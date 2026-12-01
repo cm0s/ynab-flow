@@ -1,9 +1,10 @@
 import json
 import os
+import re
 from threading import Lock
 from dataclasses import asdict
 from dotenv import load_dotenv
-from fastapi import FastAPI, BackgroundTasks, Depends, HTTPException, UploadFile, File, Query
+from fastapi import FastAPI, BackgroundTasks, Depends, HTTPException, UploadFile, File, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Optional, List
@@ -38,6 +39,7 @@ app = FastAPI(title="YNAB Flow API")
 training_lock = Lock()
 receipt_fetch_lock = Lock()
 app.state.ai_transport = None   # tests and the local fake stack inject a fake Claude transport here
+app.state.ai_key_checker = None  # likewise a fake key/model check; None uses the Models API (src.ai.client.check_access)
 
 # CORS — allow frontend origins
 allowed_origins = [origin.strip() for origin in os.environ.get("ALLOWED_ORIGINS", "http://localhost:5173").split(",") if origin.strip()]
@@ -88,9 +90,9 @@ def health_check():
 
 
 @app.get("/features")
-def get_features(_user: str = Depends(verify_token)):
+def get_features(db: Session = Depends(get_db), _user: str = Depends(verify_token)):
     """Which optional features (receipts, AI) are on, and why not. Never includes secret values."""
-    return settings.features()
+    return settings.features(settings.current(db))
 
 
 def _ai_client(db: Session, s: "settings.Settings"):
@@ -116,7 +118,7 @@ def _receipt_counts(db: Session) -> dict:
 def receipts_status(db: Session = Depends(get_db), _user: str = Depends(verify_token)):
     """Mailbox configuration, per-folder fetch state and errors in plain terms, and receipt counts."""
     from src.mail.fetch import mailbox_status
-    s = settings.load_settings()
+    s = settings.current(db)
     return {"feature": settings.receipts_feature(s), "mailboxes": mailbox_status(db, s),
             "receipts": _receipt_counts(db), "running": receipt_fetch_lock.locked()}
 
@@ -125,10 +127,13 @@ def receipts_status(db: Session = Depends(get_db), _user: str = Depends(verify_t
 def receipts_fetch(db: Session = Depends(get_db), _user: str = Depends(verify_token)):
     """Read new messages from every configured mailbox (read-only) and extract receipts."""
     from src.mail.fetch import fetch_receipts, mailbox_status
-    s = settings.load_settings()
+    s = settings.current(db)
     feature = settings.receipts_feature(s)
     if not feature["enabled"]:
         raise HTTPException(status_code=409, detail=feature["reason"])
+    from src.receipts import reread_jobs
+    if reread_jobs.active(db):
+        raise HTTPException(status_code=409, detail="A bulk AI read of receipts is running. Fetch again when it has finished.")
     if not receipt_fetch_lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="A receipt fetch is already running.")
     try:
@@ -939,7 +944,7 @@ def _run_ai(db: Session, plan_id: str, rows: List[ImportRow]) -> dict:
     from concurrent.futures import ThreadPoolExecutor
     from src.ai.categorize import CategorizationContext, prepare, request_suggestion, store_suggestion
     from src.ai.client import AIError
-    s = settings.load_settings()
+    s = settings.current(db)
     ai = _ai_client(db, s)
     if ai is None:
         raise HTTPException(status_code=409, detail=settings.ai_feature(s)["reason"])
@@ -980,7 +985,7 @@ def ai_suggest_batch(batch_id: str, req: Optional[AISuggestRequest] = None, db: 
             if _ai_eligible(r) and (wanted is None or r.id in wanted)]
     counts = _run_ai(db, batch.plan_id, rows) if rows else {"requested": 0}
     from src.ai.client import usage_summary
-    return {**counts, "usage": usage_summary(db, settings.load_settings()), **_batch_payload(db, batch)}
+    return {**counts, "usage": usage_summary(db, settings.current(db)), **_batch_payload(db, batch)}
 
 
 @app.post("/import-rows/{row_id}/ai-suggest")
@@ -997,10 +1002,118 @@ def ai_suggest_row(row_id: str, db: Session = Depends(get_db), _user: str = Depe
 
 @app.get("/ai/usage")
 def ai_usage(db: Session = Depends(get_db), _user: str = Depends(verify_token)):
-    """Month-to-date AI cost against the budget, and the average cost per request for estimates."""
+    """Month-to-date AI cost against the budget, and the cost per request priced for the chosen models."""
     from src.ai.client import usage_summary
-    s = settings.load_settings()
+    s = settings.current(db)
     return {**usage_summary(db, s), "feature": settings.ai_feature(s)}
+
+
+# ---------------------------------------------------------------------------
+# AI key and models set from the app (take precedence over backend/.env; the key is never returned)
+# ---------------------------------------------------------------------------
+
+MODEL_ID = re.compile(r"[a-z0-9][a-z0-9.\-]{1,79}")
+
+
+class AIKeyRequest(BaseModel):
+    api_key: str
+
+
+class AIModelsRequest(BaseModel):
+    ai_model: Optional[str] = None             # null or empty: backend/.env or the default applies
+    ai_extraction_model: Optional[str] = None  # null or empty: backend/.env, else same as suggestions
+
+
+def _model_label(model_id: str) -> str:
+    """claude-haiku-5-5 -> Claude Haiku 5.5"""
+    parts = model_id.split("-")
+    return f"Claude {parts[1].title()} {'.'.join(parts[2:])}" if len(parts) > 2 else model_id
+
+
+def _ai_settings_view(db: Session) -> dict:
+    from src.ai.client import PRICES_PER_MTOK, average_usage, cost_usd, price_known, usage_summary
+    s = settings.current(db)
+    env_only = settings.load_settings()
+    usage = {purpose: average_usage(db, purpose) for purpose in ("extract", "categorize")}
+    key = s.anthropic_api_key
+    return {
+        "key": {"set": bool(key), "last4": key[-4:] if key else "", "source": s.key_source, "state": s.key_state},
+        "ai_model": s.ai_model, "model_source": s.model_source,
+        "ai_extraction_model": s.ai_extraction_model, "extraction_model_source": s.extraction_model_source,
+        "price_known": {"ai_model": price_known(s.ai_model), "ai_extraction_model": price_known(s.ai_extraction_model)},
+        "fallback": {   # what applies when the app value is removed
+            "ai_model": env_only.ai_model, "ai_model_source": env_only.model_source,
+            "ai_extraction_model": env_only.ai_extraction_model if env_only.extraction_model_source == "env" else None,
+        },
+        "known_models": [{
+            "id": model_id, "label": _model_label(model_id),
+            "price_per_mtok": {"input": prices[0], "output": prices[1]},
+            "estimate_usd": {purpose: round(cost_usd(model_id, u), 4) for purpose, u in usage.items()},
+        } for model_id, prices in PRICES_PER_MTOK.items()],
+        "encryption": settings.encryption_status(),
+        "usage": usage_summary(db, s),
+        "feature": settings.ai_feature(s),
+    }
+
+
+def _check_ai_access(api_key: str, model: str) -> None:
+    """Check a key or model with Anthropic (or the injected fake); plain HTTP errors, never the key."""
+    from src.ai.client import AIError, AIMisconfigured, check_access
+    try:
+        (app.state.ai_key_checker or check_access)(api_key, model)
+    except AIMisconfigured as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except AIError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+@app.get("/settings/ai")
+def get_ai_settings(db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+    """Where the AI key and models come from, model prices and estimates. Never includes the key itself."""
+    return _ai_settings_view(db)
+
+
+@app.put("/settings/ai/key")
+def save_ai_key(req: AIKeyRequest, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+    """Check a new key with Anthropic, then store it encrypted; it applies to the next AI request."""
+    from src.ai.client import price_known
+    key = req.api_key.strip()
+    if not key:
+        raise HTTPException(status_code=422, detail="Enter an API key.")
+    encryption = settings.encryption_status()
+    if not encryption["available"]:
+        raise HTTPException(status_code=409, detail=encryption["reason"])
+    s = settings.current(db)
+    _check_ai_access(key, s.ai_model if price_known(s.ai_model) else settings.DEFAULT_AI_MODEL)
+    settings.save_value(db, settings.STORED_KEY, settings.encrypt_secret(key))
+    db.commit()
+    return _ai_settings_view(db)
+
+
+@app.delete("/settings/ai/key")
+def remove_ai_key(db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+    """Remove the key stored in the app; the backend/.env key, if any, applies again."""
+    settings.save_value(db, settings.STORED_KEY, None)
+    db.commit()
+    return _ai_settings_view(db)
+
+
+@app.put("/settings/ai/models")
+def save_ai_models(req: AIModelsRequest, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+    """Store the suggestions and receipt-reading models; entered IDs are checked with Anthropic when a key is set."""
+    from src.ai.client import price_known
+    s = settings.current(db)
+    values = {settings.STORED_MODEL: (req.ai_model or "").strip(),
+              settings.STORED_EXTRACTION_MODEL: (req.ai_extraction_model or "").strip()}
+    for value in values.values():
+        if value and not MODEL_ID.fullmatch(value):
+            raise HTTPException(status_code=422, detail="Enter a model ID such as claude-sonnet-5-5.")
+        if value and not price_known(value) and s.anthropic_api_key:
+            _check_ai_access(s.anthropic_api_key, value)
+    for key, value in values.items():
+        settings.save_value(db, key, value or None)
+    db.commit()
+    return _ai_settings_view(db)
 
 
 class ReceiptDecision(BaseModel):
@@ -1061,6 +1174,80 @@ def list_receipts(
     from src.receipts.browse import list_receipts as browse
     return browse(db, status=status, kind=kind, linked=linked, mailbox=mailbox, q=q,
                   date_from=date_from, date_to=date_to, page=page, page_size=page_size)
+
+
+class ReceiptFilterRequest(BaseModel):
+    """The receipts list filters, to select every matching receipt across pages."""
+    model_config = {"populate_by_name": True}
+    status: Optional[str] = None
+    kind: Optional[str] = None
+    linked: Optional[bool] = None
+    mailbox: Optional[str] = None
+    q: Optional[str] = None
+    date_from: Optional[str] = Field(None, alias="from")
+    date_to: Optional[str] = Field(None, alias="to")
+
+
+class RereadJobRequest(BaseModel):
+    receipt_ids: Optional[List[str]] = None
+    filter: Optional[ReceiptFilterRequest] = None   # instead of ids: all receipts matching these filters
+    estimate_only: bool = False
+
+
+@app.post("/receipts/reread-jobs")
+def start_reread_job(req: RereadJobRequest, response: Response, background_tasks: BackgroundTasks,
+                     db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+    """Read the selected receipts with AI in one background run (estimate first with estimate_only)."""
+    from sqlalchemy.orm import sessionmaker
+    from src.receipts import reread_jobs
+    if req.receipt_ids is None and req.filter is None:
+        raise HTTPException(status_code=422, detail="Select receipts, or all receipts matching a filter.")
+    filters = req.filter.model_dump() if req.filter is not None else None
+    ids, left_out = reread_jobs.resolve(db, req.receipt_ids, filters)
+    if req.estimate_only:
+        return {**_ai_estimate(db, "extract", len(ids)), "left_out": left_out}
+    s = settings.current(db)
+    if _ai_client(db, s) is None:
+        raise HTTPException(status_code=409, detail=settings.ai_feature(s)["reason"])
+    if receipt_fetch_lock.locked():
+        raise HTTPException(status_code=409, detail="A receipt fetch is running. Start the AI read when it has finished.")
+    try:
+        job = reread_jobs.start(db, ids, left_out, s.ai_extraction_model)
+    except reread_jobs.JobRefused as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    background_tasks.add_task(reread_jobs.run, job.id, sessionmaker(bind=db.get_bind()), app.state.ai_transport)
+    response.status_code = 202
+    return reread_jobs.view(job)
+
+
+@app.get("/receipts/reread-jobs/current")
+def current_reread_job(db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+    """The latest bulk AI read (running or finished), so progress survives a page reload."""
+    from src.receipts import reread_jobs
+    job = reread_jobs.latest(db)
+    return {"job": reread_jobs.view(job) if job else None}
+
+
+def _reread_job(db: Session, job_id: str):
+    from src.models import ReceiptAIJob
+    from src.receipts import reread_jobs
+    job = db.get(ReceiptAIJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="This AI read was not found.")
+    return reread_jobs.expire(db, job)
+
+
+@app.get("/receipts/reread-jobs/{job_id}")
+def get_reread_job(job_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+    from src.receipts import reread_jobs
+    return reread_jobs.view(_reread_job(db, job_id))
+
+
+@app.post("/receipts/reread-jobs/{job_id}/stop")
+def stop_reread_job(job_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+    """Send no new request; answers already requested are still stored."""
+    from src.receipts import reread_jobs
+    return reread_jobs.view(reread_jobs.stop(db, _reread_job(db, job_id)))
 
 
 @app.get("/receipts/{receipt_id}")
@@ -1145,7 +1332,7 @@ def classify_receipt(receipt_id: str, req: ReceiptClassification, plan_id: Optio
         classify(receipt, "not_receipt")
     elif req.as_ == "receipt":
         if receipt.status == "not_receipt" or receipt.error:
-            s = settings.load_settings()
+            s = settings.current(db)
             note = rescue(db, s, receipt, ai=_ai_client(db, s))
         else:
             classify(receipt, receipt.status)
@@ -1162,10 +1349,13 @@ class AIRequestOptions(BaseModel):
     estimate_only: bool = False
 
 def _ai_estimate(db: Session, purpose: str, requests: int) -> dict:
-    from src.ai.client import average_request_cost, month_to_date_cost
-    s = settings.load_settings()
+    """Cost of ``requests`` requests priced at the model that will run them, and the budget left."""
+    from src.ai.client import estimate_request_cost, model_for, month_to_date_cost, price_known
+    s = settings.current(db)
+    model = model_for(s, purpose)
     spent = month_to_date_cost(db)
-    return {"requests": requests, "estimate_usd": round(requests * average_request_cost(db, purpose), 4),
+    return {"requests": requests, "estimate_usd": round(requests * estimate_request_cost(db, purpose, model), 4),
+            "model": model, "price_known": price_known(model),
             "spent_usd": round(spent, 4), "budget_usd": s.ai_monthly_budget_usd,
             "remaining_usd": round(max(0.0, s.ai_monthly_budget_usd - spent), 4)}
 
@@ -1180,7 +1370,7 @@ def reread_receipt(receipt_id: str, req: AIRequestOptions, plan_id: Optional[str
     receipt = _receipt(db, receipt_id)
     if req.estimate_only:
         return _ai_estimate(db, "extract", 1)
-    s = settings.load_settings()
+    s = settings.current(db)
     ai = _ai_client(db, s)
     if ai is None:
         raise HTTPException(status_code=409, detail=settings.ai_feature(s)["reason"])
@@ -1239,7 +1429,7 @@ def categorize_receipt_items(req: CategorizeItemsRequest, db: Session = Depends(
     prepared = [(r, p) for r in receipts if (p := ci.prepare(r, resolve(r, directory)))]
     if req.estimate_only:
         return _ai_estimate(db, "categorize_items", len(prepared))
-    s = settings.load_settings()
+    s = settings.current(db)
     ai = _ai_client(db, s)
     if ai is None:
         raise HTTPException(status_code=409, detail=settings.ai_feature(s)["reason"])

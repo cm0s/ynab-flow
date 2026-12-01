@@ -202,6 +202,29 @@ included), or from its stored excerpt when Bridge cannot provide it.
   was and shows the reason.
 - Your corrected fields are kept, as above.
 
+**Read many receipts with AI** (for example everything *waiting for AI*
+after a fetch with AI off or over budget):
+- **Select:** tick receipts in the list, tick the header box for the page, or
+  choose *Select all N matching* to take every receipt matching the current
+  filters, across pages. Changing a filter clears an all-matching selection.
+- **Estimate:** *Read N with AI* shows the number of receipts, the
+  receipt-reading model, the estimated cost at that model's price and the
+  budget left; nothing is sent until you confirm. Messages marked *not a
+  receipt* in the selection are left out and counted.
+- **Run:** one background run at a time, and never alongside *Fetch
+  receipts*. Each mailbox is read over one Bridge connection (stored excerpt
+  when Bridge cannot provide a message), up to `AI_MAX_CONCURRENCY` requests
+  run in parallel, and each receipt is saved and matched again as soon as its
+  answer arrives. Your corrected fields are kept.
+- **Progress:** read, failed and remaining counts, also after a reload. The
+  summary names each failed receipt with the reason; failed receipts are left
+  as they were.
+- **Stop and budget:** *Stop* sends no new request; answers already requested
+  are still stored. When the monthly budget is reached the run stops sending
+  and reports how many were not read. A run that reports no progress for 10
+  minutes (for example after a server restart) is marked interrupted; what it
+  read is kept.
+
 **Links to rows already in YNAB:** from a receipt, *Find rows* lists rows of
 any import within ±30 days, including rows already pushed, scored like
 automatic matching. Linking a pushed row only records evidence for review and
@@ -217,6 +240,10 @@ change. Automatic links are still made only to rows not yet pushed.
 | `PATCH` | `/receipts/{id}` | `{"fields": {...}, "reset": ["merchant"], "excluded": true}` → detail; `422` with the reason when a value is invalid (nothing is changed) |
 | `POST` | `/receipts/{id}/classify` | `{"as": "receipt" \| "not_receipt"}` → detail plus `note` (why a rescue is waiting) |
 | `POST` | `/receipts/{id}/reread` | `{"estimate_only": true}` → `{requests, estimate_usd, spent_usd, budget_usd, remaining_usd}`; otherwise the detail, `409` (budget or AI off), `502` (AI failed), `503` (message unavailable) |
+| `POST` | `/receipts/reread-jobs` | `{"receipt_ids": [...]}` or `{"filter": {status, kind, linked, mailbox, q, from, to}}`, optional `"estimate_only": true` → `{requests, left_out, model, price_known, estimate_usd, spent_usd, budget_usd, remaining_usd}`; otherwise `202` with the run; `409` (AI off, a run or a fetch is active), `422` (no selection) |
+| `GET` | `/receipts/reread-jobs/current` | `{"job": …}`: the latest run (`status` running \| stopping \| success \| stopped \| error, `total`, `done`, `failed`, `remaining`, `left_out`, `budget_reached`, `model`, `message`, `errors: [{receipt_id, label, reason}]`) or `null` |
+| `GET` | `/receipts/reread-jobs/{job_id}` | One run |
+| `POST` | `/receipts/reread-jobs/{job_id}/stop` | Stops a running run (status `stopping`, then `stopped`) |
 | `GET` | `/receipts/{id}/candidates` | Rows from any import, scored, with `in_ynab` |
 | `POST` | `/receipts/{id}/links` | `{"row_id": "…", "action": "link" \| "unlink" \| "reject"}` → detail |
 
@@ -291,15 +318,35 @@ in view:
 
 ## AI suggestions (Claude)
 
-AI is **off** until `ANTHROPIC_API_KEY` is set in `backend/.env`:
+AI is **off** until an API key is entered in Settings → AI suggestions or
+`ANTHROPIC_API_KEY` is set in `backend/.env`:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | – | Turns AI on |
-| `AI_MODEL` | `claude-sonnet-5-5` | Model for categorization |
-| `AI_EXTRACTION_MODEL` | `AI_MODEL` | Model for reading receipts |
+| `ANTHROPIC_API_KEY` | – | Turns AI on (a key saved in the app wins) |
+| `AI_MODEL` | `claude-sonnet-5-5` | Model for categorization (a model chosen in the app wins) |
+| `AI_EXTRACTION_MODEL` | `AI_MODEL` | Model for reading receipts (a model chosen in the app wins) |
 | `AI_MONTHLY_BUDGET_USD` | `10` | Hard monthly cap |
-| `AI_MAX_CONCURRENCY` | `4` | Parallel requests during "Ask AI" |
+| `AI_MAX_CONCURRENCY` | `4` | Parallel requests during "Ask AI" and bulk receipt reading |
+| `SETTINGS_ENCRYPTION_KEY` | – | Encrypts a key saved in the app; needed to save one |
+
+### Key and models in the app
+
+Settings → AI suggestions can save, replace or remove the API key and choose
+the models without a restart; they apply to the next request.
+
+- **Key:** checked with Anthropic's Models API (no tokens used) before it is
+  stored, then stored encrypted with `SETTINGS_ENCRYPTION_KEY` (a Fernet key:
+  `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`).
+  The API only reports whether a key is set, its last four characters and
+  where it comes from (app or `backend/.env`). Removing the saved key falls
+  back to `ANTHROPIC_API_KEY`. If the encryption secret changes, the saved key
+  is ignored and Settings asks for it again.
+- **Models:** pick a known model (with its price and the estimated cost per
+  receipt reading and per suggestion) or enter a model ID; an unknown ID is
+  checked with Anthropic when a key is set. Receipt reading follows the
+  suggestions model unless it has its own. A value removed in the app falls
+  back to `backend/.env`, then to the default.
 
 ### What it does
 
@@ -346,13 +393,21 @@ Ask AI apply the same merge, so their order does not matter.
   estimated cost; Settings → AI suggestions shows this month's spend.
 - Before each request the month-to-date cost plus an estimate is checked
   against `AI_MONTHLY_BUDGET_USD`; once reached, requests stop with a message
-  (rows show *AI budget reached*; receipts wait for a later fetch).
-- AI runs only when you click "Ask AI" or "Fetch receipts"; newsletters and
+  (rows show *AI budget reached*; receipts wait for a later fetch or a bulk
+  read from the Receipts page).
+- AI runs only when you click "Ask AI", "Fetch receipts" or a "Read with AI"
+  action on the Receipts page; newsletters and
   other non-receipts are filtered locally first.
 - The stable part of each request (instructions, categories, rules) is
   marked for prompt caching.
-- Prices used for estimates (USD per million tokens): Sonnet 5.5 $2 input /
-  $10 output / $0.20 cache read.
+- Estimates are priced for the model that will run: the average tokens of
+  the last 50 successful requests of the same kind (any model) at the chosen
+  model's prices, so switching models changes the estimate at once. Before
+  any request is recorded, 3,000 input and 600 output tokens are assumed. A
+  model without a known price is estimated at Opus 5.5 prices.
+- Prices used (USD per million tokens, input / output / cache read): Sonnet
+  5.5 $2 / $10 / $0.20, Opus 5.5 $4 / $20 / $0.20, Haiku 5.5 $0.10 / $0.50 /
+  $0.01.
 
 ### Refusals
 
@@ -373,7 +428,11 @@ API key are never sent, logged or returned by the API.
 |---|---|---|
 | `POST` | `/import-batches/{batch_id}/ai-suggest` | Optional `{"row_ids": [...]}`; counts per outcome, month usage, and the batch rows |
 | `POST` | `/import-rows/{row_id}/ai-suggest` | One row; `409` when it is already settled |
-| `GET` | `/ai/usage` | Month-to-date spend, budget, requests per purpose, estimate per request |
+| `GET` | `/ai/usage` | Month-to-date spend, budget, requests per purpose, estimate per request priced for the chosen models |
+| `GET` | `/settings/ai` | Key status (`set`, `last4`, `source`, `state`), models and their source, known models with prices and estimates, encryption availability |
+| `PUT` | `/settings/ai/key` | `{"api_key": "…"}`; `422` rejected key, `503` Anthropic unreachable, `409` no `SETTINGS_ENCRYPTION_KEY` |
+| `DELETE` | `/settings/ai/key` | Removes the saved key (`backend/.env` applies again) |
+| `PUT` | `/settings/ai/models` | `{"ai_model": "…" \| null, "ai_extraction_model": "…" \| null}`; null falls back; `422` unknown model |
 
 Rows carry the stored AI result in `ai` and replaced suggestions in
 `alternatives`.

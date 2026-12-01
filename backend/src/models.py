@@ -309,6 +309,34 @@ class SyncJob(Base):
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
+class AppSetting(Base):
+    """A value set from the app (AI key and models); takes precedence over the environment. Secrets are encrypted."""
+    __tablename__ = 'app_settings'
+
+    key = Column(String, primary_key=True)
+    value = Column(Text, nullable=False, default="")
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class ReceiptAIJob(Base):
+    """One background run reading many receipts with AI; each receipt is saved as soon as it is read."""
+    __tablename__ = 'receipt_ai_jobs'
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    status = Column(String, nullable=False, default="running")  # running | stopping | success | stopped | error
+    total = Column(Integer, nullable=False, default=0)
+    done = Column(Integer, nullable=False, default=0)
+    failed = Column(Integer, nullable=False, default=0)
+    left_out = Column(Integer, nullable=False, default=0)
+    budget_reached = Column(Boolean, nullable=False, default=False)
+    model = Column(String, nullable=False, default="")
+    receipt_ids_json = Column(Text, nullable=False, default="[]")
+    errors_json = Column(Text, nullable=False, default="[]")
+    message = Column(String, nullable=False, default="")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class MailboxCursor(Base):
     """How far each mailbox folder has been read (UIDs are only valid within one UIDVALIDITY)."""
     __tablename__ = 'mailbox_cursors'

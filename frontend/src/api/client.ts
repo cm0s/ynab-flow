@@ -520,11 +520,43 @@ export interface AIUsageSummary {
   remaining_usd: number;
   requests: Record<string, number>;
   estimate_per_request_usd: number;
+  estimates_usd: Record<string, number>;
   model: string;
+  extraction_model: string;
   feature: FeatureState;
 }
 
 export const fetchAIUsage = () => request<AIUsageSummary>('/ai/usage');
+
+/* ---- AI key and models set from the app (the key itself is never returned) ---- */
+export interface KnownModel {
+  id: string;
+  label: string;
+  price_per_mtok: { input: number; output: number };
+  estimate_usd: { extract: number; categorize: number };
+}
+export interface AISettingsView {
+  key: { set: boolean; last4: string; source: 'app' | 'env' | ''; state: '' | 'unreadable' };
+  ai_model: string;
+  model_source: 'app' | 'env' | 'default';
+  ai_extraction_model: string;
+  extraction_model_source: 'app' | 'env' | 'same';
+  price_known: { ai_model: boolean; ai_extraction_model: boolean };
+  fallback: { ai_model: string; ai_model_source: 'env' | 'default'; ai_extraction_model: string | null };
+  known_models: KnownModel[];
+  encryption: { available: boolean; reason: string };
+  usage: Omit<AIUsageSummary, 'feature'>;
+  feature: FeatureState;
+}
+
+export const fetchAISettings = () => request<AISettingsView>('/settings/ai');
+export const saveAIKey = (apiKey: string) =>
+  request<AISettingsView>('/settings/ai/key', { method: 'PUT', body: JSON.stringify({ api_key: apiKey }) });
+export const removeAIKey = () => request<AISettingsView>('/settings/ai/key', { method: 'DELETE' });
+export const saveAIModels = (aiModel: string | null, aiExtractionModel: string | null) =>
+  request<AISettingsView>('/settings/ai/models', {
+    method: 'PUT', body: JSON.stringify({ ai_model: aiModel, ai_extraction_model: aiExtractionModel }),
+  });
 
 export interface AISuggestResult extends ActiveBatchResponse {
   requested: number;
@@ -613,7 +645,10 @@ export interface ReceiptFilters {
   status?: string; kind?: string; linked?: string; mailbox?: string; q?: string; from?: string; to?: string;
   page?: number; page_size?: number;
 }
-export interface AIEstimate { requests: number; estimate_usd: number; spent_usd: number; budget_usd: number; remaining_usd: number }
+export interface AIEstimate {
+  requests: number; estimate_usd: number; spent_usd: number; budget_usd: number; remaining_usd: number;
+  model?: string; price_known?: boolean;
+}
 export interface ItemCorrection { description: string; quantity: number; amount_milliunits: number; category_id?: string | null; category_source?: string }
 
 function query(params: Record<string, string | number | undefined | null>): string {
@@ -639,6 +674,32 @@ export const rereadReceipt = (id: string, planId?: string) =>
   request<ReceiptDetail>(`/receipts/${id}/reread${query({ plan_id: planId })}`, {
     method: 'POST', body: JSON.stringify({}), signal: AbortSignal.timeout(5 * 60_000),
   });
+/* Bulk AI read: a background run over selected receipts, or all receipts matching the filters */
+export type ReceiptSelection = { receipt_ids: string[] } | { filter: Omit<ReceiptFilters, 'page' | 'page_size'> };
+export interface RereadJob {
+  id: string;
+  status: 'running' | 'stopping' | 'success' | 'stopped' | 'error';
+  total: number;
+  done: number;
+  failed: number;
+  remaining: number;
+  left_out: number;
+  budget_reached: boolean;
+  model: string;
+  message: string;
+  errors: { receipt_id: string; label: string; reason: string }[];
+  created_at: string | null;
+  updated_at: string | null;
+}
+export const estimateRereadJob = (selection: ReceiptSelection) =>
+  request<AIEstimate & { left_out: number }>('/receipts/reread-jobs', {
+    method: 'POST', body: JSON.stringify({ ...selection, estimate_only: true }),
+  });
+export const startRereadJob = (selection: ReceiptSelection) =>
+  request<RereadJob>('/receipts/reread-jobs', { method: 'POST', body: JSON.stringify(selection) });
+export const fetchCurrentRereadJob = () => request<{ job: RereadJob | null }>('/receipts/reread-jobs/current');
+export const fetchRereadJob = (id: string) => request<RereadJob>(`/receipts/reread-jobs/${id}`);
+export const stopRereadJob = (id: string) => request<RereadJob>(`/receipts/reread-jobs/${id}/stop`, { method: 'POST' });
 export const receiptCandidates = (id: string, planId?: string) =>
   request<{ candidates: ReceiptMatchView[] }>(`/receipts/${id}/candidates${query({ plan_id: planId })}`);
 export const linkReceiptRow = (id: string, rowId: string, action: 'link' | 'unlink' | 'reject', planId?: string) =>

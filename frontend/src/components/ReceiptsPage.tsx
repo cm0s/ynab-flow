@@ -2,9 +2,10 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Receipt, PieChart, Loader2, Copy, Link2, AlertTriangle } from 'lucide-react';
 import { listReceipts } from '../api/client';
-import type { CategoryGroup, ReceiptFilters, ReceiptSummary } from '../api/client';
+import type { CategoryGroup, ReceiptFilters, ReceiptSelection, ReceiptSummary } from '../api/client';
 import { formatMilliunits } from '../lib/splits';
 import { KIND_LABELS, STATUS_LABELS, inputStyle } from '../lib/receipts';
+import BulkAIRead from './BulkAIRead';
 import ReceiptDetailPanel from './ReceiptDetailPanel';
 import SpendingReport from './SpendingReport';
 
@@ -29,6 +30,9 @@ export default function ReceiptsPage({ planId, categoryGroups, openReceiptId }: 
   const [filters, setFilters] = useState<ReceiptFilters>({});
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<string | null>(openReceiptId ?? null);
+  // Ticked receipts, or every receipt matching the filters (across pages)
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const [allMatching, setAllMatching] = useState(false);
 
   const list = useQuery({
     queryKey: ['receipts', filters, page],
@@ -39,8 +43,36 @@ export default function ReceiptsPage({ planId, categoryGroups, openReceiptId }: 
   const setFilter = (key: keyof ReceiptFilters, value: string) => {
     setFilters((f) => ({ ...f, [key]: value || undefined }));
     setPage(1);
+    setAllMatching(false);
   };
   const pages = list.data ? Math.max(1, Math.ceil(list.data.total / PAGE_SIZE)) : 1;
+
+  const pageIds = list.data?.receipts.map((r) => r.id) ?? [];
+  const pageTicked = pageIds.length > 0 && (allMatching || pageIds.every((id) => picked.has(id)));
+  const total = list.data?.total ?? 0;
+  const count = allMatching ? total : picked.size;
+  const selection: ReceiptSelection | null = allMatching ? { filter: filters } : picked.size ? { receipt_ids: [...picked] } : null;
+  const clearSelection = () => { setPicked(new Set()); setAllMatching(false); };
+  const togglePage = () => {
+    if (pageTicked) {
+      setAllMatching(false);
+      setPicked((p) => new Set([...p].filter((id) => !pageIds.includes(id))));
+    } else {
+      setPicked((p) => new Set([...p, ...pageIds]));
+    }
+  };
+  const toggleOne = (id: string) => {
+    if (allMatching) {                       // leaving "all matching": keep this page minus the unticked one
+      setAllMatching(false);
+      setPicked(new Set(pageIds.filter((x) => x !== id)));
+      return;
+    }
+    setPicked((p) => {
+      const next = new Set(p);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
 
   const openReceipt = (id: string) => {
     setTab('receipts');
@@ -88,19 +120,41 @@ export default function ReceiptsPage({ planId, categoryGroups, openReceiptId }: 
             </div>
             {list.isLoading && <p style={{ color: 'var(--text-muted)' }}><Loader2 size={14} className="loading-pulse" /> Loading…</p>}
             {list.isError && <p style={{ color: 'var(--danger)' }}>{(list.error as Error).message}</p>}
+            <BulkAIRead selection={selection} count={count} onStarted={clearSelection} onOpenReceipt={setSelected} />
             {list.data && (
               <>
+                {pageTicked && total > pageIds.length && (
+                  <div style={{ fontSize: '0.82rem', marginBottom: 8, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    {allMatching ? (
+                      <>All {total} matching receipts are selected.
+                        <button className="btn btn-ghost" onClick={clearSelection}>Clear selection</button></>
+                    ) : (
+                      <>All {pageIds.length} on this page are selected.
+                        <button className="btn btn-ghost" onClick={() => setAllMatching(true)}>Select all {total} matching</button></>
+                    )}
+                  </div>
+                )}
+                {count > 0 && !(pageTicked && total > pageIds.length) && (
+                  <div style={{ fontSize: '0.82rem', marginBottom: 8 }}>
+                    <button className="btn btn-ghost" onClick={clearSelection}>Clear selection</button>
+                  </div>
+                )}
                 <table className="results-table">
                   <colgroup>
+                    <col style={{ width: 36 }} />
                     <col style={{ width: 104 }} /><col /><col style={{ width: 110 }} /><col style={{ width: 120 }} />
                     <col style={{ width: 120 }} /><col style={{ width: 70 }} />
                   </colgroup>
                   <thead>
-                    <tr><th>Date</th><th>Merchant</th><th style={{ textAlign: 'right' }}>Total</th><th>Kind</th><th>Status</th><th>Rows</th></tr>
+                    <tr>
+                      <th><input type="checkbox" checked={pageTicked} onChange={togglePage} aria-label="Select all on this page" /></th>
+                      <th>Date</th><th>Merchant</th><th style={{ textAlign: 'right' }}>Total</th><th>Kind</th><th>Status</th><th>Rows</th>
+                    </tr>
                   </thead>
                   <tbody>
                     {list.data.receipts.map((r) => (
-                      <ReceiptListRow key={r.id} receipt={r} selected={r.id === selected} onSelect={() => setSelected(r.id)} />
+                      <ReceiptListRow key={r.id} receipt={r} selected={r.id === selected} onSelect={() => setSelected(r.id)}
+                        ticked={allMatching || picked.has(r.id)} onTick={() => toggleOne(r.id)} />
                     ))}
                   </tbody>
                 </table>
@@ -129,9 +183,20 @@ export default function ReceiptsPage({ planId, categoryGroups, openReceiptId }: 
   );
 }
 
-function ReceiptListRow({ receipt: r, selected, onSelect }: { receipt: ReceiptSummary; selected: boolean; onSelect: () => void }) {
+interface RowProps {
+  receipt: ReceiptSummary;
+  selected: boolean;
+  onSelect: () => void;
+  ticked: boolean;
+  onTick: () => void;
+}
+
+function ReceiptListRow({ receipt: r, selected, onSelect, ticked, onTick }: RowProps) {
   return (
     <tr onClick={onSelect} style={{ cursor: 'pointer', background: selected ? 'var(--accent-subtle)' : undefined }}>
+      <td onClick={(e) => e.stopPropagation()}>
+        <input type="checkbox" checked={ticked} onChange={onTick} aria-label={`Select ${r.merchant || r.subject || 'receipt'}`} />
+      </td>
       <td>{r.date ?? '—'}</td>
       <td title={r.subject}>
         <span style={{ color: 'var(--text-primary)' }}>{r.merchant || r.subject || '(no merchant)'}</span>

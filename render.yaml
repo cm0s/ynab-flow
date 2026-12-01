@@ -22,3 +22,5 @@ services:
         sync: false
       - key: ALLOWED_ORIGINS
         sync: false
+      - key: SETTINGS_ENCRYPTION_KEY
+        sync: false
