@@ -42,10 +42,10 @@ def _linked_exists():
     return exists().where(and_(ReceiptMatch.receipt_id == Receipt.id, ReceiptMatch.state == "linked"))
 
 
-def list_receipts(db: Session, status: Optional[str] = None, kind: Optional[str] = None,
-                  linked: Optional[bool] = None, mailbox: Optional[str] = None, q: Optional[str] = None,
-                  date_from: Optional[str] = None, date_to: Optional[str] = None,
-                  page: int = 1, page_size: int = 50) -> dict:
+def filtered_query(db: Session, status: Optional[str] = None, kind: Optional[str] = None,
+                   linked: Optional[bool] = None, mailbox: Optional[str] = None, q: Optional[str] = None,
+                   date_from: Optional[str] = None, date_to: Optional[str] = None):
+    """Receipts matching the list filters, newest first (the list pages through it; bulk actions take all)."""
     query = db.query(Receipt)
     if status:
         query = query.filter(Receipt.status == status)
@@ -65,10 +65,19 @@ def list_receipts(db: Session, status: Optional[str] = None, kind: Optional[str]
         query = query.filter(day >= date_from)
     if date_to:
         query = query.filter(day <= date_to)
+    return query.order_by(day.desc(), Receipt.id)
+
+
+def list_receipts(db: Session, status: Optional[str] = None, kind: Optional[str] = None,
+                  linked: Optional[bool] = None, mailbox: Optional[str] = None, q: Optional[str] = None,
+                  date_from: Optional[str] = None, date_to: Optional[str] = None,
+                  page: int = 1, page_size: int = 50) -> dict:
+    query = filtered_query(db, status=status, kind=kind, linked=linked, mailbox=mailbox, q=q,
+                           date_from=date_from, date_to=date_to)
     page_size = max(1, min(page_size, MAX_PAGE_SIZE))
     page = max(1, page)
     total = query.count()
-    receipts = query.order_by(day.desc(), Receipt.id).offset((page - 1) * page_size).limit(page_size).all()
+    receipts = query.offset((page - 1) * page_size).limit(page_size).all()
     return {"total": total, "page": page, "page_size": page_size,
             "receipts": [summary(db, r) for r in receipts]}
 

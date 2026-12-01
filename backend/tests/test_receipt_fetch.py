@@ -7,7 +7,7 @@ from sqlalchemy.orm import sessionmaker
 
 from src.ai.client import AIClient
 from src.ai.extract import ReceiptItemOut, ReceiptOut
-from src.mail.fetch import fetch_message, fetch_receipts, mailbox_status
+from src.mail.fetch import ConnectionCache, fetch_message, fetch_receipts, load_message, mailbox_status
 from src.mail.imap_source import MailError
 from src.models import AIUsage, Base, MailboxCursor, Receipt, ReceiptSource
 from src.settings import load_settings
@@ -168,3 +168,78 @@ def test_one_message_is_read_again_read_only_with_message_id_fallback(db, tmp_pa
             fetch_message(s, skipped)
         assert set(server.verbs()) <= {"CAPABILITY", "STARTTLS", "LOGIN", "EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"}
     assert all(not m.flags for m in inbox.messages.values())
+
+
+def test_connection_cache_logs_in_once_per_mailbox(db, tmp_path):
+    inbox = FakeFolder(uidvalidity=5)
+    for n in range(5):
+        inbox.add(fx.message(f"Your Migros Online order MO-{n}", "Migros Online <noreply@migros.ch>",
+                             html=fx.HTML_ORDER.replace("MO-551203", f"MO-55120{n}"), message_id=f"<o-{n}@x>"))
+    with FakeImapServer(tmp_path, {"me@proton.me": FakeAccount("p1", {"INBOX": inbox})}) as server:
+        s = settings_for(server, BRIDGE_MAILBOXES="me", ANTHROPIC_API_KEY="")
+        fetch_receipts(db, s)
+        receipts = db.query(Receipt).all()
+        assert len(receipts) == 5
+        server.commands.clear()
+        cache = ConnectionCache()
+        try:
+            assert all(load_message(s, r, cache).subject for r in receipts)
+        finally:
+            cache.close_all()
+        verbs = server.verbs()
+        assert verbs.count("LOGIN") == 1 and verbs.count("UID FETCH") == 5 and verbs.count("LOGOUT") == 1
+
+
+class _FlakyConnection:
+    """Breaks once like a dropped Bridge connection, then serves messages."""
+
+    def __init__(self, log, broken):
+        self.log, self.broken = log, broken
+
+    def examine(self, folder):
+        return 5
+
+    def fetch(self, uid):
+        if self.broken:
+            raise OSError("connection reset")
+        return fx.newsletter()
+
+    def find_message_id(self, message_id):
+        return None
+
+    def logout(self):
+        self.log.append("logout")
+
+
+def test_connection_cache_reconnects_after_a_broken_connection(db):
+    log, created = [], []
+
+    def connect(settings, mailbox):
+        conn = _FlakyConnection(log, broken=not created)
+        created.append(conn)
+        return conn
+    s = load_settings({"BRIDGE_MAILBOXES": "me", "BRIDGE_ME_USER": "u", "BRIDGE_ME_PASSWORD": "p"})
+    receipt = Receipt(content_hash="h", subject="s", sender="a@b", items_json="[]")
+    receipt.sources = [ReceiptSource(mailbox="me", folder="INBOX", uidvalidity=5, uid=1, message_id="")]
+    cache = ConnectionCache(connect)
+    with pytest.raises(MailError, match="interrupted"):
+        fetch_message(s, receipt, cache)               # first connection breaks and is dropped
+    assert log == ["logout"]
+    assert b"Autumn ideas" in fetch_message(s, receipt, cache)
+    assert len(created) == 2                           # a new connection for the next read
+    cache.close_all()
+    assert log == ["logout", "logout"]
+
+
+def test_connection_cache_does_not_retry_an_unreachable_mailbox():
+    attempts = []
+
+    def connect(settings, mailbox):
+        attempts.append(mailbox.label)
+        raise MailError("Cannot reach Proton Mail Bridge. Is Bridge running?")
+    s = load_settings({"BRIDGE_MAILBOXES": "me", "BRIDGE_ME_USER": "u", "BRIDGE_ME_PASSWORD": "p"})
+    cache = ConnectionCache(connect)
+    for _ in range(3):
+        with pytest.raises(MailError, match="Is Bridge running"):
+            cache(s, s.mailboxes[0])
+    assert attempts == ["me"]

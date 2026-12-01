@@ -22,7 +22,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from src.models import AIUsage
-from src.settings import Settings
+from src.settings import NO_KEY_REASON, Settings
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +36,6 @@ UNKNOWN_MODEL_PRICE = (4.0, 20.0, 0.20, 5.00)   # conservative for budgeting
 NO_SERVER_FALLBACK = {"claude-haiku-5-5"}
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 MAX_TOKENS = 4000
-DEFAULT_REQUEST_ESTIMATE_USD = 0.012
 
 
 class AIError(Exception):
@@ -69,6 +68,10 @@ class TokenUsage:
     cache_write_tokens: int = 0
 
 
+# Assumed tokens per request before any usage is recorded (about $0.012 with Claude Sonnet 5.5)
+DEFAULT_REQUEST_USAGE = TokenUsage(input_tokens=3000, output_tokens=600)
+
+
 @dataclass
 class TransportResult:
     parsed: Optional[BaseModel]
@@ -97,11 +100,34 @@ def month_to_date_cost(db: Session, now: Optional[datetime] = None) -> float:
     return float(total or 0.0)
 
 
-def average_request_cost(db: Session, purpose: str = "categorize", sample: int = 50) -> float:
-    """Recent average cost per request, for the estimate shown before a run."""
-    costs = [c for (c,) in db.query(AIUsage.cost_usd).filter(AIUsage.purpose == purpose, AIUsage.status == "ok")
-             .order_by(AIUsage.created_at.desc()).limit(sample).all()]
-    return sum(costs) / len(costs) if costs else DEFAULT_REQUEST_ESTIMATE_USD
+def average_usage(db: Session, purpose: Optional[str] = None, sample: int = 50) -> TokenUsage:
+    """Average tokens of recent successful requests (of one purpose, or all), whichever model made them."""
+    query = db.query(AIUsage.input_tokens, AIUsage.output_tokens, AIUsage.cache_read_tokens,
+                     AIUsage.cache_write_tokens).filter(AIUsage.status == "ok", AIUsage.input_tokens > 0)
+    if purpose:
+        query = query.filter(AIUsage.purpose == purpose)
+    rows = query.order_by(AIUsage.created_at.desc()).limit(sample).all()
+    if not rows:
+        return DEFAULT_REQUEST_USAGE
+    n = len(rows)
+    return TokenUsage(*(round(sum(r[i] for r in rows) / n) for i in range(4)))
+
+
+def price_known(model: str) -> bool:
+    return model in PRICES_PER_MTOK
+
+
+PURPOSES = ("categorize", "extract", "categorize_items")
+
+
+def model_for(settings: Settings, purpose: str) -> str:
+    """The model that runs requests of this purpose: receipt reading has its own, everything else the suggestions model."""
+    return settings.ai_extraction_model if purpose == "extract" else settings.ai_model
+
+
+def estimate_request_cost(db: Session, purpose: str, model: str) -> float:
+    """Expected cost of one request: recent average token usage priced at this model's rates."""
+    return cost_usd(model, average_usage(db, purpose))
 
 
 def _api_message(exc: Exception, limit: int = 300) -> str:
@@ -128,7 +154,7 @@ class AnthropicTransport:
         try:
             response = self._client.beta.messages.parse(**request, output_format=output_type, **extra)
         except (a.AuthenticationError, a.PermissionDeniedError) as exc:
-            raise AIMisconfigured("Anthropic rejected the API key. Check ANTHROPIC_API_KEY in backend/.env.") from exc
+            raise AIMisconfigured("Anthropic rejected the API key. Check the key in Settings (or ANTHROPIC_API_KEY in backend/.env).") from exc
         except (a.BadRequestError, a.NotFoundError, a.UnprocessableEntityError) as exc:
             raise AIMisconfigured(f"The AI request was rejected: {_api_message(exc)}") from exc
         except a.RateLimitError as exc:
@@ -149,12 +175,37 @@ class AnthropicTransport:
                                fallback_used=used_fallback, fallbacks_enabled=fallbacks)
 
 
+def check_access(api_key: str, model: str) -> None:
+    """Check a key and a model ID with the Models API (no tokens are used). Raises an AIError in plain terms."""
+    try:
+        import anthropic as a
+    except ImportError as exc:
+        raise AIDisabled("The anthropic package is not installed.") from exc
+    client = a.Anthropic(api_key=api_key, max_retries=1, timeout=20.0)
+    try:
+        client.models.retrieve(model)
+    except (a.AuthenticationError, a.PermissionDeniedError) as exc:
+        raise AIMisconfigured("Anthropic rejected the API key.") from exc
+    except a.NotFoundError as exc:
+        raise AIMisconfigured(f"Anthropic does not know the model '{model}'.") from exc
+    except (a.BadRequestError, a.UnprocessableEntityError) as exc:
+        raise AIMisconfigured(f"The check was rejected: {_api_message(exc)}") from exc
+    except a.RateLimitError as exc:
+        raise AIError("The AI service is rate limiting requests. Try again in a minute.") from exc
+    except a.APIStatusError as exc:
+        raise AIError(f"The AI service returned an error ({exc.status_code}). Try again later.") from exc
+    except a.APIConnectionError as exc:
+        raise AIError("Could not reach the AI service to check this. Check the internet connection and try again.") from exc
+    finally:
+        client.close()
+
+
 class AIClient:
     def __init__(self, db: Session, settings: Settings, transport: Optional[Transport] = None):
         self.settings = settings
         if transport is None:
             if not settings.anthropic_api_key:
-                raise AIDisabled("AI is off: ANTHROPIC_API_KEY is not set in backend/.env.")
+                raise AIDisabled(NO_KEY_REASON)
             try:
                 transport = AnthropicTransport(settings.anthropic_api_key)
             except ImportError as exc:
@@ -162,7 +213,7 @@ class AIClient:
         self.transport = transport
         self._lock = Lock()
         self._spent = month_to_date_cost(db)
-        self._estimate = average_request_cost(db)
+        self._usage = average_usage(db)      # recent tokens per request, priced per model when reserving
         self._pending: List[AIUsage] = []
 
     @property
@@ -183,12 +234,13 @@ class AIClient:
         effort: str = "medium",
     ) -> BaseModel:
         """One structured request. Raises an AIError subclass when nothing usable came back."""
+        reserve = cost_usd(model, self._usage)
         with self._lock:
-            if self._spent + self._estimate > self.budget:
+            if self._spent + reserve > self.budget:
                 raise BudgetExceeded(
                     f"Monthly AI budget reached: ${self._spent:.2f} used of ${self.budget:.2f}. "
                     "Raise AI_MONTHLY_BUDGET_USD or wait until next month.")
-            self._spent += self._estimate          # reservation, replaced by the actual cost below
+            self._spent += reserve                 # reservation, replaced by the actual cost below
         request = {
             "model": model,
             "max_tokens": MAX_TOKENS,
@@ -200,11 +252,11 @@ class AIClient:
         try:
             result = self.transport(request, output_type)
         except AIError as exc:
-            self._record(purpose, model, TokenUsage(), "error", str(exc))
+            self._record(purpose, model, TokenUsage(), "error", str(exc), reserve)
             raise
         status = "refused" if result.stop_reason == "refusal" else "ok" if result.parsed is not None else "error"
         detail = "fallback used" if result.fallback_used else ("fallbacks on" if result.fallbacks_enabled else "fallbacks off")
-        self._record(purpose, model, result.usage, status, detail)
+        self._record(purpose, model, result.usage, status, detail, reserve)
         if result.stop_reason == "refusal":
             raise AIRefused("The AI declined this request; nothing was changed.")
         if result.parsed is None:
@@ -212,10 +264,10 @@ class AIClient:
             raise AIError(f"The AI response could not be used ({reason}).")
         return result.parsed
 
-    def _record(self, purpose: str, model: str, usage: TokenUsage, status: str, detail: str) -> None:
+    def _record(self, purpose: str, model: str, usage: TokenUsage, status: str, detail: str, reserved: float) -> None:
         cost = cost_usd(model, usage)
         with self._lock:
-            self._spent += cost - self._estimate
+            self._spent += cost - reserved
             self._pending.append(AIUsage(
                 created_at=datetime.utcnow(), purpose=purpose, model=model,
                 input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
@@ -241,8 +293,11 @@ def usage_summary(db: Session, settings: Settings) -> dict:
         "budget_usd": settings.ai_monthly_budget_usd,
         "remaining_usd": round(max(0.0, settings.ai_monthly_budget_usd - spent), 4),
         "requests": {purpose: count for purpose, count, _ in rows},
-        "estimate_per_request_usd": round(average_request_cost(db), 4),
+        "estimate_per_request_usd": round(estimate_request_cost(db, "categorize", settings.ai_model), 4),
+        "estimates_usd": {purpose: round(estimate_request_cost(db, purpose, model_for(settings, purpose)), 4)
+                          for purpose in PURPOSES},
         "model": settings.ai_model,
+        "extraction_model": settings.ai_extraction_model,
     }
 
 

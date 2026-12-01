@@ -244,6 +244,71 @@ def fetch_message(settings: Settings, receipt: Receipt, connect: Connector = ima
     raise MailError(reason)
 
 
+class ConnectionCache:
+    """A ``Connector`` that keeps one read-only connection per mailbox for many reads (a bulk AI re-read).
+
+    The connections it hands out ignore ``logout`` until ``close_all``. A connection that breaks is dropped so
+    the next read reconnects; a mailbox that cannot be reached is not tried again during the same run.
+    """
+
+    def __init__(self, connect: Connector = imap_connect):
+        self._connect = connect
+        self._open: Dict[str, "_KeptConnection"] = {}
+        self._failed: Dict[str, MailError] = {}
+
+    def __call__(self, settings: Settings, mailbox: MailboxConfig) -> MailConnection:
+        if mailbox.label in self._failed:
+            raise self._failed[mailbox.label]
+        conn = self._open.get(mailbox.label)
+        if conn is None:
+            try:
+                conn = _KeptConnection(self._connect(settings, mailbox), lambda: self.drop(mailbox.label))
+            except MailError as exc:
+                self._failed[mailbox.label] = exc
+                raise
+            self._open[mailbox.label] = conn
+        return conn
+
+    def drop(self, label: str) -> None:
+        conn = self._open.pop(label, None)
+        if conn is not None:
+            conn.close()
+
+    def close_all(self) -> None:
+        for label in list(self._open):
+            self.drop(label)
+
+
+class _KeptConnection:
+    def __init__(self, conn: MailConnection, on_broken: Callable[[], None]):
+        self._conn, self._on_broken = conn, on_broken
+
+    def _call(self, name: str, *args):
+        try:
+            return getattr(self._conn, name)(*args)
+        except (imaplib.IMAP4.error, OSError):
+            self._on_broken()
+            raise
+
+    def examine(self, folder: str) -> int:
+        return self._call("examine", folder)
+
+    def uids_after(self, last_uid: int, since: Optional[date] = None) -> List[int]:
+        return self._call("uids_after", last_uid, since)
+
+    def fetch(self, uid: int) -> bytes:
+        return self._call("fetch", uid)
+
+    def find_message_id(self, message_id: str) -> Optional[int]:
+        return self._call("find_message_id", message_id)
+
+    def logout(self) -> None:
+        """Kept open for the next read; ``ConnectionCache.close_all`` logs out."""
+
+    def close(self) -> None:
+        self._conn.logout()
+
+
 def rescue(db: Session, settings: Settings, receipt: Receipt, ai: Optional[AIClient] = None,
            connect: Connector = imap_connect) -> str:
     """The user says a skipped message is a receipt: read it again (read-only) and extract it.
@@ -267,24 +332,34 @@ def rescue(db: Session, settings: Settings, receipt: Receipt, ai: Optional[AICli
     return receipt.error or (fetcher.ai_note if fetcher.ai is None else "")
 
 
+def load_message(settings: Settings, receipt: Receipt, connect: Connector = imap_connect) -> ParsedMessage:
+    """The receipt's message read again from Bridge (PDFs included); its stored excerpt when Bridge cannot serve it."""
+    try:
+        return parse_message(fetch_message(settings, receipt, connect))
+    except MailError:
+        if not receipt.text_excerpt:
+            raise
+        return ParsedMessage(subject=receipt.subject, sender_name="", sender_address=receipt.sender,
+                             message_id="", message_date=receipt.message_date, text=receipt.text_excerpt)
+
+
+def apply_reread(receipt: Receipt, result) -> None:
+    """Store an AI re-read; fields and the classification the user corrected are kept."""
+    receipt.error = ""
+    apply_ai_result(receipt, result)
+
+
 def reread(db: Session, settings: Settings, receipt: Receipt, ai: AIClient, connect: Connector = imap_connect) -> None:
     """Read one receipt again with AI. Raises AIError (budget, refusal, invalid) and leaves the receipt unchanged.
 
     The full message is read again from Bridge when possible (PDFs included); otherwise the stored excerpt is used.
     """
-    try:
-        parsed = parse_message(fetch_message(settings, receipt, connect))
-    except MailError:
-        if not receipt.text_excerpt:
-            raise
-        parsed = ParsedMessage(subject=receipt.subject, sender_name="", sender_address=receipt.sender,
-                               message_id="", message_date=receipt.message_date, text=receipt.text_excerpt)
+    parsed = load_message(settings, receipt, connect)
     try:
         result = extract_receipt(ai, parsed, analyze(parsed))
     finally:
         ai.flush_usage(db)
-    receipt.error = ""
-    apply_ai_result(receipt, result)
+    apply_reread(receipt, result)
 
 
 def mailbox_status(db: Session, settings: Settings) -> List[dict]:
