@@ -79,3 +79,33 @@ def test_generic_rejects_bad_values_per_row():
     report = parse_import("Date,Memo,Inflow,Outflow\n2026-02-30,Bad date,,5\n2026-02-01,Neg,,-5\n2026-02-02,Ok,,5.25\n")
     assert report.eligible_count == 1 and report.invalid_count == 2
     assert report.rows[0].amount_milliunits == -5250
+
+
+FRENCH_HEADER = ("Date transaction,Description,Commerçant,Numéro de carte,Monnaie,Montant,Monnaie étrangère,"
+                 "Montant étranger,Débit/Crédit,Statut,Catégorie de commerçant,Catégorie enregistrée")
+
+
+def test_french_export_is_parsed_with_english_evidence_keys():
+    content = build([
+        row(desc="SHOP ONE, GENÈVE", merchant="Shop One", amount="50.00", dc="Débit", status="Comptabilisée"),
+        row(desc="VOTRE PAIEMENT – MERCI BEAUCOUP", merchant="", amount="-100.00", dc="Crédit",
+            status="Comptabilisée"),
+        row(desc="Pending shop", amount="9.90", dc="Débit", status="En suspens"),
+    ], header=FRENCH_HEADER, bom=True)
+    assert detect_format(content) == "swisscard"
+    report = parse_import(content)
+    assert (report.eligible_count, report.pending_count, report.invalid_count) == (2, 1, 0)
+    assert [r.amount_milliunits for r in report.rows] == [-50000, 100000]
+    assert report.rows[0].source_status == "Posted" and report.pending[0].source_status == "Pending"
+    first = report.rows[0]
+    assert first.date == "2026-10-01" and first.memo == "SHOP ONE, GENÈVE"
+    assert first.evidence["Merchant"] == "Shop One" and first.evidence["Card number"] == "1234 56** **** 7890"
+    assert first.evidence["Merchant Category"] == "Grocery" and first.evidence["Registered Category"] == "Food"
+    assert first.source_category == "Food"
+
+
+def test_french_and_english_exports_share_fingerprints():
+    from src.identity import canonical_evidence, fingerprint_of
+    english = parse_import(build([row()])).rows[0]
+    french = parse_import(build([row(dc="Débit", status="Comptabilisée")], header=FRENCH_HEADER)).rows[0]
+    assert fingerprint_of(canonical_evidence(english)) == fingerprint_of(canonical_evidence(french))
