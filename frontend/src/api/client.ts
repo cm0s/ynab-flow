@@ -375,6 +375,13 @@ export interface CategoryGroup {
 export const fetchCategories = (planId: string) =>
   request<CategoryGroup[]>(`/plans/${planId}/categories`);
 
+/** A category created in YNAB from the app (or the existing one with that name). */
+export interface CreatedCategory { id: string; name: string; group_id: string; existing: boolean }
+export const createCategory = (planId: string, name: string, groupId: string) =>
+  request<CreatedCategory>(`/plans/${planId}/categories`, {
+    method: 'POST', body: JSON.stringify({ name, category_group_id: groupId }),
+  });
+
 /* ---- Payees ---- */
 export interface PayeeItem {
   id: string;

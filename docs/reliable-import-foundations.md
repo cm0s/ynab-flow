@@ -101,6 +101,24 @@ Positive credits whose description looks like a card repayment (e.g. "Payment â€
 
 Other endpoints: `POST /import-batches/{id}/reconcile`, `POST /import-rows/{id}/resolve` (`link_existing|confirm_new|confirm_same`), `POST /import-rows/{id}/transfer`, `POST /import-batches/{id}/reassign-account`.
 
+### Creating a category while choosing one
+
+When the text typed in a category picker (review rows, split lines, rules, receipt items) matches no category, the picker offers **Create "<name>" in [group]**:
+
+- The category is created in YNAB right away (`POST /plans/{plan_id}/categories`, YNAB API v1.78+), stored locally under the ID YNAB returns, and selected. It appears at once in every category picker, and the next sync recognises it by its YNAB ID, so no duplicate is created.
+- The group defaults to the one last used for a new category (remembered per budget in the browser). YNAB's internal groups (*Internal Master Category*, *Credit Card Payments*, *Hidden Categories*) are not offered; groups cannot be created from the app.
+- A name equal to an existing category, ignoring letter case and surrounding spaces, selects that category instead; the server enforces this too and makes no YNAB call.
+- If YNAB refuses or cannot be reached, nothing is stored and the row keeps its category. A mistaken category is renamed or deleted in YNAB; the next sync applies it.
+
+```json
+// POST /plans/{plan_id}/categories
+{"name": "Pet food", "category_group_id": "<local group id>"}
+// 201 created, or 200 with "existing": true when the name already exists
+{"id": "<local category id>", "name": "Pet food", "group_id": "<local group id>", "existing": false}
+```
+
+Errors: `422` empty name, unknown/deleted/internal group, or YNAB refused the name (its reason is included); `502` the YNAB token cannot write, or another YNAB error; `503` YNAB's hourly limit (200 requests) was reached or YNAB could not be reached; `404` unknown plan.
+
 ## 7. Local checks
 
 - Backend: `cd backend && pytest tests/ -v`
