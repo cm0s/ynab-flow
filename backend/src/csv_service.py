@@ -4,7 +4,7 @@ CSV Upload & Bulk Prediction Service
 Parses bank CSV exports into evidence envelopes and runs each eligible
 transaction through the orchestrator.
 Supports:
-  - Swisscard: header-detected, comma separated, DD.MM.YYYY dates
+  - Swisscard: header-detected (English or French export), comma separated, DD.MM.YYYY dates
   - Generic format: Date,Memo,Inflow,Outflow,Label,Catégorie
   - PostFinance format: semicolon-separated with metadata header rows
 
@@ -15,6 +15,7 @@ the float ``amount``/``inflow``/``outflow`` fields are display views only.
 import csv
 import io
 import re
+import unicodedata
 from dataclasses import dataclass, field, asdict
 from typing import Dict, List, Optional
 from sqlalchemy.orm import Session
@@ -32,6 +33,26 @@ SUPPORTED_FORMATS_HELP = (
 SWISSCARD_REQUIRED = {
     "transaction date", "description", "merchant", "card number",
     "currency", "amount", "debit/credit", "status",
+}
+# French Swisscard exports use translated headers; rows are stored under the
+# English names so evidence (and the import fingerprint) is language-independent.
+SWISSCARD_HEADER_ALIASES = {
+    "date transaction": "Transaction date",
+    "commerçant": "Merchant",
+    "numéro de carte": "Card number",
+    "monnaie": "Currency",
+    "montant": "Amount",
+    "monnaie étrangère": "Foreign Currency",
+    "montant étranger": "Amount in foreign currency",
+    "débit/crédit": "Debit/Credit",
+    "statut": "Status",
+    "catégorie de commerçant": "Merchant Category",
+    "catégorie enregistrée": "Registered Category",
+}
+SWISSCARD_DIRECTIONS = {"debit": "debit", "débit": "debit", "credit": "credit", "crédit": "credit"}
+SWISSCARD_STATUSES = {
+    "posted": "Posted", "comptabilisée": "Posted", "comptabilisé": "Posted",
+    "pending": "Pending", "en suspens": "Pending",
 }
 SWISSCARD_DATE_FORMATS = ["%d.%m.%Y"]
 GENERIC_DATE_FORMATS = ["%Y-%m-%d", "%d.%m.%Y"]
@@ -163,6 +184,16 @@ def _norm_header(name: Optional[str]) -> str:
     return (name or "").replace("\ufeff", "").strip().casefold()
 
 
+def _norm_value(value: Optional[str]) -> str:
+    return unicodedata.normalize("NFC", (value or "").strip()).casefold()
+
+
+def _swisscard_header(name: Optional[str]) -> str:
+    """Header as written, with a French Swisscard header mapped to its English name."""
+    stripped = (name or "").replace("\ufeff", "").strip()
+    return SWISSCARD_HEADER_ALIASES.get(_norm_value(stripped), stripped)
+
+
 def _sniff_delimiter(first_line: str) -> str:
     return max([",", ";", "\t"], key=first_line.count)
 
@@ -183,7 +214,7 @@ def detect_format(content: str) -> str:
         return "postfinance"
     line = _first_nonblank_line(content)
     headers = {_norm_header(h) for h in next(csv.reader([line], delimiter=_sniff_delimiter(line)))}
-    if SWISSCARD_REQUIRED <= headers:
+    if SWISSCARD_REQUIRED <= {_norm_header(_swisscard_header(h)) for h in headers}:
         return "swisscard"
     if {"date", "memo"} <= headers and ({"inflow", "outflow"} & headers):
         return "generic"
@@ -218,7 +249,7 @@ def _parse_swisscard(content: str, report: ImportReport) -> None:
     line = _first_nonblank_line(content)
     delim = _sniff_delimiter(line)
     reader = csv.DictReader(io.StringIO(content.replace("\ufeff", "", 1)), delimiter=delim)
-    reader.fieldnames = [(_n or "").replace("\ufeff", "").strip() for _n in reader.fieldnames or []]
+    reader.fieldnames = [_swisscard_header(_n) for _n in reader.fieldnames or []]
     for raw in reader:
         row = _normalized_row(raw)
         if not any((v or "").strip() for v in row.values()):
@@ -233,7 +264,7 @@ def _parse_swisscard(content: str, report: ImportReport) -> None:
             currency = row["currency"].strip().upper()
             if currency not in SWISSCARD_CURRENCIES:
                 raise MoneyError(f"Unsupported currency {row['currency'].strip()!r}; only CHF is supported")
-            direction = row["debit/credit"].strip().casefold()
+            direction = SWISSCARD_DIRECTIONS.get(_norm_value(row["debit/credit"]))
             amount = to_decimal(row["amount"])
             if direction == "debit":
                 if amount < 0:
@@ -244,9 +275,9 @@ def _parse_swisscard(content: str, report: ImportReport) -> None:
             else:
                 raise MoneyError(f"Unsupported Debit/Credit value {row['debit/credit'].strip()!r}")
             milliunits = -to_milliunits(amount)  # YNAB money is the negation of the export convention
-            status = row["status"].strip()
-            if status.casefold() not in ("posted", "pending"):
-                raise MoneyError(f"Unsupported status {status!r}")
+            status = SWISSCARD_STATUSES.get(_norm_value(row["status"]))
+            if status is None:
+                raise MoneyError(f"Unsupported status {row['status'].strip()!r}")
             description = row["description"].strip()
             merchant = row["merchant"].strip()
             memo = description or merchant
@@ -258,7 +289,7 @@ def _parse_swisscard(content: str, report: ImportReport) -> None:
         txn = _make_txn(
             date=date, memo=memo, milliunits=milliunits, label="",
             source_category=(row.get("registered category") or row.get("merchant category") or "").strip(),
-            currency=currency, fmt="swisscard", status=status.capitalize(), line=lineno, evidence=evidence,
+            currency=currency, fmt="swisscard", status=status, line=lineno, evidence=evidence,
         )
         (report.rows if txn.source_status == "Posted" else report.pending).append(txn)
 
