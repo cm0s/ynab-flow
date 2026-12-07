@@ -1628,6 +1628,44 @@ def list_categories(plan_id: str, db: Session = Depends(get_db), _user: str = De
     ]
 
 
+class NewCategoryRequest(BaseModel):
+    name: str
+    category_group_id: str   # local group id
+
+
+@app.post("/plans/{plan_id}/categories")
+def create_plan_category(plan_id: str, req: NewCategoryRequest, response: Response, db: Session = Depends(get_db),
+                         client: YnabClient = Depends(get_ynab_client), _user: str = Depends(verify_token)):
+    """Create a category in YNAB right away and store it under YNAB's ID; an existing name is returned instead."""
+    import httpx
+    from src.categories import CategoryError, create_category
+    plan = db.get(Plan, plan_id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Plan not found in local database.")
+    try:
+        category, existing = create_category(db, client, plan, req.name, req.category_group_id)
+    except CategoryError as error:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except YNABAPIError as error:
+        db.rollback()
+        code = error.status_code
+        if code in (400, 409, 422):
+            raise HTTPException(status_code=422, detail=f"YNAB refused the category. {error}") from error
+        if code in (401, 403):
+            raise HTTPException(status_code=502, detail=f"The YNAB token cannot create categories (YNAB answered {code}). "
+                                                        "Check YNAB_API_KEY.") from error
+        if code == 429:
+            raise HTTPException(status_code=503, detail="YNAB's hourly request limit was reached. Try again later.") from error
+        raise HTTPException(status_code=502, detail=f"YNAB returned an error ({code}). Try again later.") from error
+    except httpx.HTTPError as error:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="Could not reach YNAB. Check the internet connection and try again.") from error
+    db.commit()
+    response.status_code = 200 if existing else 201
+    return {"id": category.id, "name": category.name, "group_id": category.category_group_id, "existing": existing}
+
+
 @app.get("/plans/{plan_id}/payees")
 def list_payees(plan_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
     """List payees for a plan."""

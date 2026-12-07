@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
+import { Loader2, Plus } from 'lucide-react';
 import type { CategoryGroup } from '../api/client';
+import { INTERNAL_GROUPS, useCategoryCreation } from '../lib/categoryCreation';
 
 /* ---- Grouped picker (for categories) ---- */
 export function CategoryPicker({
@@ -21,6 +23,10 @@ export function CategoryPicker({
   const inputRef = useRef<HTMLInputElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const creation = useCategoryCreation();
+  const [groupId, setGroupId] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState('');
 
   useEffect(() => {
     if (open && inputRef.current) {
@@ -43,7 +49,7 @@ export function CategoryPicker({
     return () => document.removeEventListener('mousedown', handler);
   }, []);
 
-  const q = query.toLowerCase();
+  const q = query.trim().toLowerCase();
   const filtered = groups
     .map((g) => ({
       ...g,
@@ -51,14 +57,44 @@ export function CategoryPicker({
     }))
     .filter((g) => g.categories.length > 0);
 
+  // A name matching no category can be created in YNAB (in a non-internal group)
+  const name = query.trim();
+  const exists = groups.some((g) => g.categories.some((c) => c.name.trim().toLowerCase() === name.toLowerCase()));
+  const allowedGroups = groups.filter((g) => !INTERNAL_GROUPS.has(g.name));
+  const remembered = creation?.lastGroupId();
+  const chosenGroup = [groupId, remembered].find((id) => id && allowedGroups.some((g) => g.id === id))
+    ?? allowedGroups[0]?.id ?? '';
+  const canCreate = !!creation && !!name && !exists && !!chosenGroup;
+
+  const create = async () => {
+    if (!creation || !canCreate || creating) return;
+    setCreating(true);
+    setCreateError('');
+    try {
+      const created = await creation.create(name, chosenGroup);
+      onChange(created.name, created.id);
+      setOpen(false);
+      setQuery('');
+    } catch (e) {
+      setCreateError((e as Error).message);
+    } finally {
+      setCreating(false);
+    }
+  };
+
   return (
     <>
       <input
         ref={inputRef}
         autoFocus={autoFocus}
         value={query}
-        onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
+        onChange={(e) => { setQuery(e.target.value); setOpen(true); setCreateError(''); }}
         onFocus={() => setOpen(true)}
+        onKeyDown={(e) => {
+          // Enter creates only when nothing matches, so a partial match is never turned into a new category
+          if (e.key === 'Enter' && canCreate && filtered.length === 0) { e.preventDefault(); create(); }
+          if (e.key === 'Escape') { setOpen(false); setQuery(''); }
+        }}
         placeholder={value || 'Search category\u2026'}
         style={inputStyle ?? {
           width: '100%', boxSizing: 'border-box', padding: '4px 6px', background: 'var(--bg-secondary)',
@@ -76,7 +112,29 @@ export function CategoryPicker({
             borderRadius: 'var(--radius-md)', boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
           }}
         >
-          {filtered.length === 0 && (
+          {canCreate && (
+            <div style={{ padding: '6px 12px', fontSize: '0.8rem', borderBottom: '1px solid var(--border)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button" disabled={creating} onMouseDown={(e) => e.preventDefault()} onClick={create}
+                  style={{ background: 'none', border: 0, padding: 0, color: 'var(--accent)', cursor: 'pointer',
+                    fontFamily: 'inherit', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                >
+                  {creating ? <Loader2 size={12} className="loading-pulse" /> : <Plus size={12} />} Create "{name}" in
+                </button>
+                <select
+                  value={chosenGroup} disabled={creating} aria-label="Group for the new category"
+                  onChange={(e) => setGroupId(e.target.value)}
+                  style={{ background: 'var(--bg-secondary)', color: 'var(--text-primary)', border: '1px solid var(--border)',
+                    borderRadius: 'var(--radius-sm)', fontFamily: 'inherit', fontSize: '0.75rem', padding: '2px 4px', maxWidth: 140 }}
+                >
+                  {allowedGroups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+                </select>
+              </div>
+              {createError && <div style={{ color: 'var(--danger)', marginTop: 4 }}>{createError}</div>}
+            </div>
+          )}
+          {filtered.length === 0 && !canCreate && (
             <div style={{ padding: '8px 12px', color: 'var(--text-muted)', fontSize: '0.8rem' }}>
               No categories found
             </div>

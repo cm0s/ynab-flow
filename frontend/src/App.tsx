@@ -12,6 +12,7 @@ import FileDrop from './components/FileDrop';
 import StatsBar from './components/StatsBar';
 import ReviewTable, { type ReviewedRow, type ReviewStatus } from './components/ReviewTable';
 import { toReviewedRows } from './lib/reviewRows';
+import { CategoryCreationContext, useCategoryCreator } from './lib/categoryCreation';
 import AskAIButton from './components/AskAIButton';
 import SettingsPage from './components/SettingsPage';
 import MetricsDashboard from './components/MetricsDashboard';
@@ -72,6 +73,8 @@ function AppContent({ onLogout }: { onLogout?: () => void }) {
     queryFn: () => fetchCategories(selectedPlanId),
     enabled: !!selectedPlanId,
   });
+  // Lets every category picker create a missing category in YNAB for this budget
+  const categoryCreation = useCategoryCreator(selectedPlanId);
 
   const payeesQuery = useQuery({
     queryKey: ['payees', selectedPlanId],
@@ -408,6 +411,7 @@ function AppContent({ onLogout }: { onLogout?: () => void }) {
   };
 
   return (
+    <CategoryCreationContext.Provider value={categoryCreation}>
     <div className="app-layout">
       {/* ---- Header ---- */}
       <header className="app-header">
@@ -801,6 +805,7 @@ function AppContent({ onLogout }: { onLogout?: () => void }) {
         )}
       </main>
     </div>
+    </CategoryCreationContext.Provider>
   );
 }
 

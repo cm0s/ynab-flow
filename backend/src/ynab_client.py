@@ -102,3 +102,11 @@ class YnabClient:
             f"/budgets/{budget_id}/transactions",
             {"transactions": transactions},
         )
+
+    def create_category(self, plan_id: str, category_group_id: str, name: str) -> Dict[str, Any]:
+        """Create a category in a group (YNAB API v1.78+); returns the created category (``id``, ``name``, ...)."""
+        data = self._post(
+            f"/plans/{plan_id}/categories",
+            {"category": {"name": name, "category_group_id": category_group_id}},
+        )
+        return data.get("category", {})
