@@ -17,14 +17,18 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
+from src.categories import CategoryDirectory
 from src.models import ImportBatch, ImportRow, Receipt, ReceiptMatch
 from src.money import MoneyError, to_milliunits
 from src.reconciliation import COMPLETED
+from src.receipts.items import chosen_category
+from src.receipts.review import items as receipt_items
 
 W_AMOUNT, W_DATE, W_MERCHANT, W_CARD = 0.45, 0.25, 0.25, 0.05
 AUTO_LINK, RIVAL, CANDIDATE = 0.75, 0.6, 0.45
 WINDOW_DAYS = 30
 MAX_SUBSET_ITEMS = 12
+SPLIT_GAP_TOLERANCE = 50     # milliunits (0.05): rounding, e.g. Swiss 5-centime steps
 MATCHABLE = ("extracted", "needs_check", "candidate")
 GENERIC_TOKENS = {"ag", "sa", "gmbh", "ltd", "inc", "online", "shop", "store", "www", "com", "the", "und", "and",
                   "zuerich", "zurich", "bern", "basel", "geneve", "lausanne", "twint", "paypal", "sumup"}
@@ -235,47 +239,114 @@ def decide(db: Session, row: ImportRow, receipt: Receipt, action: str) -> Receip
     return match
 
 
-def split_suggestion(receipt: Receipt, row: ImportRow) -> List[dict]:
-    """Receipt items as split lines for this row (categories left for the user or the AI).
+def receipt_items_indexed(receipt: Receipt) -> List[dict]:
+    """All items, each keeping its position in the receipt as ``index``."""
+    return [dict(i, index=n) for n, i in enumerate(receipt_items(receipt))]
+
+
+def _indexed_items(receipt: Receipt) -> List[dict]:
+    """Items with an amount, each keeping its position in the receipt as ``index``."""
+    return [i for i in receipt_items_indexed(receipt) if isinstance(i.get("amount_milliunits"), int)]
+
+
+def _same_currency(receipt: Receipt, row: ImportRow) -> bool:
+    return not receipt.currency or not row.currency or receipt.currency.upper() == row.currency.upper()
+
+
+def _fit(receipt: Receipt, row: ImportRow) -> Optional[List[dict]]:
+    """The receipt items for this row, adjusted to sum exactly to the bank amount; None when none fit.
 
     Items that fit the row exactly are used (a subset for partial shipments). When
-    the receipt total equals the bank amount but the items do not add up (discount,
-    shipping fee), the difference goes into the largest line, so the lines always
-    sum to the bank amount. Returns [] when no exact split can be suggested.
+    the receipt total equals the bank amount, or the items or total are within
+    SPLIT_GAP_TOLERANCE of it in the same currency (rounding), the difference goes
+    into the largest item, so the amounts always sum to the bank amount.
     """
     bank = row.amount_milliunits
-    items = _items(receipt)
-    if bank is None or len(items) < 2:
-        return []
-    target, sign = abs(int(bank)), (1 if bank > 0 else -1)
-    chosen = items if sum(i["amount_milliunits"] for i in items) == target else item_subset(items, target)
-    if chosen is None and receipt.total_milliunits == target:
-        chosen = [dict(i) for i in items]
-        gap = target - sum(i["amount_milliunits"] for i in chosen)
-        largest = max(chosen, key=lambda i: i["amount_milliunits"])
-        largest["amount_milliunits"] += gap
-        largest["description"] = f"{largest['description']} (incl. difference to bank amount)"
-        if any(i["amount_milliunits"] <= 0 for i in chosen):
-            return []
+    items = _indexed_items(receipt)
+    if bank is None or not items:
+        return None
+    target = abs(int(bank))
+    items_sum = sum(i["amount_milliunits"] for i in items)
+    if items_sum == target:
+        return items
+    subset = item_subset(items, target)
+    if subset:
+        return subset
+    total = receipt.total_milliunits
+    near = _same_currency(receipt, row) and (
+        abs(items_sum - target) <= SPLIT_GAP_TOLERANCE
+        or (total is not None and abs(total - target) <= SPLIT_GAP_TOLERANCE))
+    if total != target and not near:
+        return None
+    largest = max(items, key=lambda i: i["amount_milliunits"])
+    largest["amount_milliunits"] += target - items_sum
+    largest["description"] = f"{largest.get('description') or ''} (incl. difference to bank amount)".strip()
+    return None if any(i["amount_milliunits"] <= 0 for i in items) else items
+
+
+def _merge_by_category(lines: List[dict]) -> List[dict]:
+    """One line per category (amounts summed, memos joined); lines without a category stay as they are."""
+    out: List[dict] = []
+    by_category: Dict[str, dict] = {}
+    for line in lines:
+        merged = by_category.get(line["category_id"]) if line["category_id"] else None
+        if merged is None:
+            out.append(dict(line, memos=[line["memo"]]))
+            if line["category_id"]:
+                by_category[line["category_id"]] = out[-1]
+            continue
+        merged["amount_milliunits"] += line["amount_milliunits"]
+        merged["memos"].append(line["memo"])
+    for line in out:
+        line["memo"] = ", ".join(m for m in line.pop("memos") if m)[:200]
+    return out
+
+
+def suggestions(receipt: Receipt, row: ImportRow,
+                directory: Optional[CategoryDirectory] = None) -> Tuple[List[dict], Optional[dict]]:
+    """(split lines, single row category) suggested from the receipt for this row.
+
+    Lines carry the item categories chosen by the user or the AI and are merged by
+    category. When every item considered (those that fit the row, else all items)
+    has one such category, that category is suggested for the row instead of a split.
+    Without a directory, categories are left for the user, as before.
+    """
+    chosen = _fit(receipt, row)
+    categories = {}
+    if directory is not None:
+        categories = {i["index"]: chosen_category(i, directory) for i in receipt_items_indexed(receipt)}
+    considered = chosen or _indexed_items(receipt)
+    shared = {categories.get(i["index"]) for i in considered}
+    if considered and len(shared) == 1 and None not in shared:
+        category_id = shared.pop()
+        return [], {"category_id": category_id, "category_name": directory.name(category_id)}
     if not chosen or len(chosen) < 2:
-        return []
-    return [{"amount_milliunits": sign * i["amount_milliunits"], "category_id": "",
-             "memo": i["description"][:200], "origin": "receipt"} for i in chosen]
+        return [], None
+    sign = 1 if row.amount_milliunits > 0 else -1
+    lines = [{"amount_milliunits": sign * i["amount_milliunits"], "category_id": categories.get(i["index"]) or "",
+              "memo": (i.get("description") or "")[:200], "origin": "receipt"} for i in chosen]
+    lines = _merge_by_category(lines)
+    return (lines if len(lines) >= 2 else []), None
 
 
-def receipt_views(row: ImportRow) -> List[dict]:
-    """Receipt evidence for the review table (rejected pairs are hidden)."""
+def receipt_views(row: ImportRow, directory: Optional[CategoryDirectory] = None) -> List[dict]:
+    """Receipt evidence for the review table (rejected pairs are hidden).
+
+    With the plan's category directory, primary receipts also suggest item
+    categories for the split, or one ``category_suggestion`` for the row.
+    """
     views = []
     for m in sorted(row.receipt_matches, key=lambda m: (m.state != "linked", -m.score)):
         if m.state == "rejected" or m.receipt is None:
             continue
         r = m.receipt
+        lines, category = suggestions(r, row, directory) if m.role == "primary" else ([], None)
         views.append({
             "receipt_id": r.id, "state": m.state, "origin": m.origin, "role": m.role, "score": m.score,
             "signals": json.loads(m.signals_json or "{}"), "merchant": r.merchant, "kind": r.kind,
             "reference": r.reference, "purchase_date": r.purchase_date, "total_milliunits": r.total_milliunits,
             "currency": r.currency, "status": r.status, "items": _items(r),
             "mailboxes": sorted({s.mailbox for s in r.sources}),
-            "split_suggestion": split_suggestion(r, row) if m.role == "primary" else [],
+            "split_suggestion": lines, "category_suggestion": category,
         })
     return views

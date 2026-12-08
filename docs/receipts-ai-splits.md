@@ -25,6 +25,14 @@ The bank amount, date, account and import identity never change.
 - "Save split" stores the lines; "Clear split" returns the row to a single
   category. Suggested splits ("Use receipt split", "Use AI split") fill the
   editor and are saved only when you click Save.
+- "Use receipt split" gives each line the category you or the AI chose for
+  its receipt item (a row's own category or a deleted category is never
+  used; those lines stay empty). Lines with the same category are merged into
+  one, with the amounts added and the item names joined in the memo.
+- When every item of the linked receipt has the same chosen category, a split
+  would be pointless: "Use receipt category" is offered instead, in the split
+  editor and in the receipt popover. It sets that category on the row (and
+  clears any saved split lines); the row stays pending until you approve it.
 
 **Pushing**: a split row is sent as one YNAB transaction with
 `category_id: null` and `subtransactions` (amount, category, optional memo and
@@ -142,9 +150,17 @@ unpushed rows of the active import (transfers and repayments excluded, within
   routing, import ID and reconciliation state stay as imported. When a
   receipt total differs from the bank amount (discount, fee), "Use receipt
   split" puts the difference into the largest item so the lines still add up.
+  The same happens for a rounding gap of at most 0.05 (for example Swiss
+  5-centime rounding: receipt 63.52, bank -63.50) when the items or the total
+  are that close to the bank amount and the currencies match. The adjusted
+  line's memo says "incl. difference to bank amount". Larger gaps get no
+  suggestion unless the items fit exactly.
 
 `POST /import-rows/{row_id}/receipts` with `{"receipt_id": "…", "action": "link" | "unlink" | "reject"}`
-returns the row; rows carry their receipt evidence in `receipts`.
+returns the row; rows carry their receipt evidence in `receipts`. Each primary receipt view carries
+`split_suggestion` (lines with `amount_milliunits`, `category_id`, `memo`,
+`origin: "receipt"`) and `category_suggestion` (`{category_id, category_name}`
+when all items share one chosen category, else `null`).
 
 ## Reviewing and correcting receipts
 

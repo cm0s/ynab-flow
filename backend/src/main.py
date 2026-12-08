@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from typing import Optional, List
 
 load_dotenv()
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 from src.database import get_db
 from src.ynab_client import YnabClient, YNABAPIError
 from src.sync_service import SyncService
@@ -423,6 +423,16 @@ PREDICTION_FIELDS = (
 
 def _batch_rows_to_dicts(rows: list) -> list:
     """Convert ImportRow list to API response dicts (rows already in YNAB are excluded)."""
+    directories: dict = {}
+
+    def directory(r: ImportRow) -> Optional[CategoryDirectory]:
+        db, plan_id = object_session(r), (r.batch.plan_id if r.batch else None)
+        if db is None or plan_id is None:
+            return None
+        if plan_id not in directories:
+            directories[plan_id] = CategoryDirectory(db, plan_id)
+        return directories[plan_id]
+
     return [
         {
             "id": r.id,
@@ -471,7 +481,7 @@ def _batch_rows_to_dicts(rows: list) -> list:
             "edited_memo": r.edited_memo,
             "flag_color": r.flag_color,
             "splits": split_views(r),
-            "receipts": receipt_views(r),
+            "receipts": receipt_views(r, directory(r)) if r.receipt_matches else [],
             "ai": _ai_view(r),
             "alternatives": row_alternatives(r),
         }
