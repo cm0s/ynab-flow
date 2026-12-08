@@ -131,7 +131,11 @@ export interface ReceiptView {
   items: ReceiptItem[];
   mailboxes: string[];
   split_suggestion: SplitLineData[];
+  /** Set when every receipt item has the same category chosen by the user or the AI: use it instead of a split. */
+  category_suggestion: CategorySuggestion | null;
 }
+
+export interface CategorySuggestion { category_id: string; category_name: string }
 
 export interface ImportReport {
   source_format: string;

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { CategoryGroup, ImportRowData } from '../api/client';
+import type { CategoryGroup, CategorySuggestion, ImportRowData } from '../api/client';
 import { saveSplits, clearSplits } from '../api/client';
 import { CategoryPicker } from './SearchablePicker';
 import {
@@ -17,6 +17,9 @@ interface Props {
   row: ImportRowData;
   categoryGroups: CategoryGroup[];
   suggestions?: SplitSuggestion[];
+  /** One category for the whole row, from the linked receipt; applying it replaces any split. */
+  categorySuggestion?: CategorySuggestion | null;
+  onUseCategory?: (suggestion: CategorySuggestion) => Promise<void>;
   onSaved: (row: ImportRowData) => void;
 }
 
@@ -28,7 +31,7 @@ const inputStyle: React.CSSProperties = {
 };
 
 /** Edit the category lines of one row; amounts are exact and must add up to the bank amount. */
-export default function SplitEditor({ row, categoryGroups, suggestions = [], onSaved }: Props) {
+export default function SplitEditor({ row, categoryGroups, suggestions = [], categorySuggestion, onUseCategory, onSaved }: Props) {
   const bank = row.amount_milliunits ?? 0;
   const [drafts, setDrafts] = useState<SplitDraft[]>(() =>
     row.splits && row.splits.length > 0 ? draftsFromLines(row.splits) : [emptyDraft(), emptyDraft()]);
@@ -66,6 +69,19 @@ export default function SplitEditor({ row, categoryGroups, suggestions = [], onS
     run(() => saveSplits(row.id, lines));
   };
 
+  const applyCategory = async (suggestion: CategorySuggestion) => {
+    if (!onUseCategory) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onUseCategory(suggestion);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const clear = () => run(async () => {
     const saved = await clearSplits(row.id);
     setDrafts([emptyDraft(), emptyDraft()]);
@@ -95,6 +111,13 @@ export default function SplitEditor({ row, categoryGroups, suggestions = [], onS
             {s.label}
           </button>
         ))}
+        {categorySuggestion && onUseCategory && (
+          <button className="btn btn-ghost" style={{ fontSize: '0.8rem', padding: '4px 10px' }} disabled={busy}
+            title="All receipt items have this category: set it on the row instead of splitting"
+            onClick={() => applyCategory(categorySuggestion)}>
+            Use receipt category ({categorySuggestion.category_name})
+          </button>
+        )}
       </div>
       {drafts.map((d, i) => (
         <div key={i} style={{ display: 'grid', gridTemplateColumns: '110px 220px 1fr auto', gap: 8, alignItems: 'center' }}>

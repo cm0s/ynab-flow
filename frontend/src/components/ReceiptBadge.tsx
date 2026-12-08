@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Receipt, Link2, Unlink, X, ExternalLink } from 'lucide-react';
-import type { ImportRowData, ReceiptView } from '../api/client';
+import { Receipt, Link2, Unlink, X, ExternalLink, Tag } from 'lucide-react';
+import type { CategorySuggestion, ImportRowData, ReceiptView } from '../api/client';
 import { decideReceipt } from '../api/client';
 import { formatMilliunits } from '../lib/splits';
 
@@ -18,10 +18,13 @@ interface Props {
   row: ImportRowData;
   onRowReplaced: (row: ImportRowData) => void;
   onOpenReceipt?: (receiptId: string) => void;
+  /** Sets the receipt's single item category on the row; shown only when offered for the linked receipt. */
+  onUseCategory?: (suggestion: CategorySuggestion) => Promise<void>;
+  categorySuggestion?: CategorySuggestion | null;
 }
 
 /** Receipt evidence for a row: a badge, and a popover with details and Link / Unlink / Reject. */
-export default function ReceiptBadge({ row, onRowReplaced, onOpenReceipt }: Props) {
+export default function ReceiptBadge({ row, onRowReplaced, onOpenReceipt, onUseCategory, categorySuggestion }: Props) {
   const receipts = row.receipts ?? [];
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ top: 0, left: 0 });
@@ -45,6 +48,20 @@ export default function ReceiptBadge({ row, onRowReplaced, onOpenReceipt }: Prop
     setError(null);
     try {
       onRowReplaced(await decideReceipt(row.id, receipt.receipt_id, action));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyCategory = async (suggestion: CategorySuggestion) => {
+    if (!onUseCategory) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onUseCategory(suggestion);
+      setOpen(false);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -100,7 +117,14 @@ export default function ReceiptBadge({ row, onRowReplaced, onOpenReceipt }: Prop
                   {r.role === 'primary' && Object.keys(r.signals).map((k) => SIGNAL_LABELS[k] ?? k).join(', ')}
                   {r.state === 'linked' ? (r.origin === 'auto' ? ' · linked automatically' : ' · linked by you') : ''}
                 </div>
-                <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                  {r.state === 'linked' && r.role === 'primary' && categorySuggestion && onUseCategory && (
+                    <button className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '3px 10px' }}
+                      disabled={busy} onClick={() => applyCategory(categorySuggestion)}
+                      title="All receipt items have this category: set it on the row">
+                      <Tag size={12} /> Use receipt category ({categorySuggestion.category_name})
+                    </button>
+                  )}
                   {r.state !== 'linked' && (
                     <button className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '3px 10px' }}
                       disabled={busy} onClick={() => act(r, 'link')}>

@@ -1,6 +1,7 @@
 import { Fragment, useState, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import type { ImportRowData, CategoryGroup, PayeeItem } from '../api/client';
+import type { ImportRowData, CategoryGroup, CategorySuggestion, PayeeItem } from '../api/client';
+import { clearSplits } from '../api/client';
 import { CategoryPicker, PayeePicker } from './SearchablePicker';
 import SplitEditor, { type SplitSuggestion } from './SplitEditor';
 import ReceiptBadge from './ReceiptBadge';
@@ -31,6 +32,14 @@ function receiptSplitSuggestions(row: ImportRowData): SplitSuggestion[] {
   return linked && linked.split_suggestion.length >= 2
     ? [{ label: 'Use receipt split', lines: linked.split_suggestion }]
     : [];
+}
+
+/** The linked receipt's single item category, unless the row already has exactly that category and no split. */
+function receiptCategorySuggestion(row: ReviewedRow): CategorySuggestion | null {
+  const linked = (row.receipts ?? []).find((r) => r.state === 'linked' && r.role === 'primary');
+  const suggestion = linked?.category_suggestion ?? null;
+  const current = row.editedCategoryId ?? row.category_id;
+  return suggestion && (suggestion.category_id !== current || (row.splits?.length ?? 0) > 0) ? suggestion : null;
 }
 
 const AI_PROBLEMS: Record<string, string> = {
@@ -208,6 +217,13 @@ export default function ReviewTable({ rows, categoryGroups, payees, onUpdateRow,
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDir, setSortDir] = useState<SortDir>('asc');
   const [splitRowId, setSplitRowId] = useState<string | null>(null);
+
+  /** Set the receipt's category on the row (clearing saved split lines first); the status is unchanged. */
+  const applyReceiptCategory = useCallback(async (row: ReviewedRow, index: number, suggestion: CategorySuggestion) => {
+    if ((row.splits?.length ?? 0) > 0 && onRowReplaced) onRowReplaced(await clearSplits(row.id));
+    onUpdateRow(index, { editedCategory: suggestion.category_name, editedCategoryId: suggestion.category_id });
+    setSplitRowId(null);
+  }, [onRowReplaced, onUpdateRow]);
   const categoryNames = useMemo(
     () => new Map(categoryGroups.flatMap((g) => g.categories.map((c) => [c.id, c.name] as const))),
     [categoryGroups],
@@ -510,7 +526,11 @@ export default function ReviewTable({ rows, categoryGroups, payees, onUpdateRow,
                     ) : (
                       <span>
                         {displayMemo}
-                        {onRowReplaced && <ReceiptBadge row={row} onRowReplaced={onRowReplaced} onOpenReceipt={onOpenReceipt} />}
+                        {onRowReplaced && (
+                          <ReceiptBadge row={row} onRowReplaced={onRowReplaced} onOpenReceipt={onOpenReceipt}
+                            categorySuggestion={receiptCategorySuggestion(row)}
+                            onUseCategory={(s) => applyReceiptCategory(row, originalIndex, s)} />
+                        )}
                       </span>
                     )}
                   </td>
@@ -671,6 +691,8 @@ export default function ReviewTable({ rows, categoryGroups, payees, onUpdateRow,
                         row={row}
                         categoryGroups={categoryGroups}
                         suggestions={[...receiptSplitSuggestions(row), ...aiSplitSuggestions(row), ...(splitSuggestions?.(row) ?? [])]}
+                        categorySuggestion={receiptCategorySuggestion(row)}
+                        onUseCategory={(s) => applyReceiptCategory(row, originalIndex, s)}
                         onSaved={onRowReplaced}
                       />
                     </td>

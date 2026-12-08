@@ -20,6 +20,16 @@ def _norm(text: Optional[str]) -> str:
     return " ".join((text or "").lower().split())
 
 
+def chosen_category(item: dict, directory: CategoryDirectory) -> Optional[str]:
+    """The category the user or the AI chose for this item, when it is still live in the plan."""
+    category_id = item.get("category_id")
+    if item.get("category_source") not in STORED_SOURCES or not category_id:
+        return None
+    if category_id not in directory or directory.is_deleted(category_id):
+        return None
+    return category_id
+
+
 def linked_rows(receipt: Receipt) -> List[ImportRow]:
     """Rows this receipt is the primary evidence for (several for partial shipments)."""
     return [m.row for m in receipt.matches if m.state == "linked" and m.role == "primary" and m.row is not None]

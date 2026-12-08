@@ -116,3 +116,136 @@ def test_shipping_notice_supports_the_linked_purchase(env):
     views = {v["receipt_id"]: v for v in rows[0]["receipts"]}
     assert views[order.id]["role"] == "primary" and views[order.id]["state"] == "linked"
     assert views[notice.id]["role"] == "supporting"
+
+
+# --- Receipt split suggestions: rounding gap, item categories, single category -----------------------------------
+
+def _linked_view(env, r, amount, desc="Digitec Galaxus"):
+    rows = upload(env, dict(date="19.11.2026", desc=desc, merchant=desc, amount=amount))
+    env.client.post(f"/import-rows/{rows[0]['id']}/receipts", json={"receipt_id": r.id, "action": "link"})
+    row = next(x for x in env.client.get("/import-batches/plan-1/active").json()["rows"] if x["id"] == rows[0]["id"])
+    return next(v for v in row["receipts"] if v["receipt_id"] == r.id)
+
+
+GALAXUS = [{"description": "Thermos TC Drinking Mug", "quantity": 1, "amount_milliunits": 15400},
+           {"description": "ION Gearbag Changing Mat", "quantity": 1, "amount_milliunits": 47900},
+           {"description": "Contribution climatique", "quantity": 1, "amount_milliunits": 220}]
+
+
+def test_rounding_gap_up_to_five_cents_still_suggests_a_receipt_split(env):
+    r = receipt(env, "Galaxus", 63520, day="2026-11-19", items=GALAXUS)
+    lines = _linked_view(env, r, "63.50")["split_suggestion"]
+    assert [l["amount_milliunits"] for l in lines] == [-15400, -47880, -220]
+    assert "difference to bank amount" in lines[1]["memo"]
+    assert "difference" not in lines[0]["memo"] + lines[2]["memo"]
+
+
+def test_gap_above_five_cents_suggests_no_split(env):
+    items = [{"description": "A", "quantity": 1, "amount_milliunits": 30000},
+             {"description": "B", "quantity": 1, "amount_milliunits": 33600}]
+    r = receipt(env, "Galaxus", 63600, day="2026-11-19", items=items)
+    assert _linked_view(env, r, "63.50")["split_suggestion"] == []
+
+
+def test_exact_fit_is_used_unchanged(env):
+    r = receipt(env, "Galaxus", 63520, day="2026-11-19", items=GALAXUS)
+    lines = _linked_view(env, r, "63.52")["split_suggestion"]
+    assert [l["amount_milliunits"] for l in lines] == [-15400, -47900, -220]
+    assert not any("difference" in l["memo"] for l in lines)
+
+
+def test_rounding_gap_is_not_absorbed_across_currencies(env):
+    r = receipt(env, "Galaxus", 63520, day="2026-11-19", items=GALAXUS)
+    r.currency = "EUR"
+    env.db.commit()
+    rows = upload(env, dict(date="19.11.2026", desc="Digitec Galaxus", merchant="Digitec Galaxus", amount="63.50"))
+    row = env.db.get(ImportRow, rows[0]["id"])
+    row.currency = "CHF"
+    from src.receipts.matching import suggestions
+    assert suggestions(r, row) == ([], None)
+
+
+def _categories(env):
+    from src.models import Category
+    env.db.add_all([Category(id="c2", category_group_id="g1", ynab_category_id="y-c2", name="Household"),
+                    Category(id="c3", category_group_id="g1", ynab_category_id="y-c3", name="Gifts", deleted=True),
+                    Category(id="c4", category_group_id="g1", ynab_category_id="y-c4", name="Kids")])
+    env.db.commit()
+
+
+def item(description, amount, category_id=None, source=None):
+    out = {"description": description, "quantity": 1, "amount_milliunits": amount}
+    if category_id:
+        out.update(category_id=category_id, category_source=source)
+    return out
+
+
+def test_user_and_ai_item_categories_fill_the_split_lines(env):
+    _categories(env)
+    r = receipt(env, "Coop", 9000, day="2026-11-19", items=[item("Bread", 4000, "c1", "user"),
+                                                            item("Soap", 3000, "c2", "ai"),
+                                                            item("Toy", 2000)])
+    lines = _linked_view(env, r, "9.00", desc="Coop")["split_suggestion"]
+    assert [(l["amount_milliunits"], l["category_id"], l["memo"]) for l in lines] == \
+        [(-4000, "c1", "Bread"), (-3000, "c2", "Soap"), (-2000, "", "Toy")]
+
+
+def test_deleted_or_unknown_item_categories_are_left_empty(env):
+    _categories(env)
+    r = receipt(env, "Coop", 9000, day="2026-11-19", items=[item("Bread", 4000, "c1", "user"),
+                                                            item("Card", 3000, "c3", "user"),
+                                                            item("Toy", 2000, "nope", "ai")])
+    lines = _linked_view(env, r, "9.00", desc="Coop")["split_suggestion"]
+    assert [l["category_id"] for l in lines] == ["c1", "", ""]
+
+
+def test_row_category_is_not_copied_onto_the_lines(env):
+    _categories(env)
+    r = receipt(env, "Coop", 9000, day="2026-11-19", items=[item("Bread", 4000, "c1", "user"),
+                                                            item("Soap", 5000)])
+    rows = upload(env, dict(date="19.11.2026", desc="Coop", merchant="Coop", amount="9.00"))
+    assert env.client.patch("/import-rows", json={"updates": [{"id": rows[0]["id"], "edited_category": "Kids",
+                                                            "edited_category_id": "c4"}]}).status_code == 200
+    env.client.post(f"/import-rows/{rows[0]['id']}/receipts", json={"receipt_id": r.id, "action": "link"})
+    row = next(x for x in env.client.get("/import-batches/plan-1/active").json()["rows"] if x["id"] == rows[0]["id"])
+    assert row["edited_category_id"] == "c4"
+    assert [l["category_id"] for l in row["receipts"][0]["split_suggestion"]] == ["c1", ""]
+
+
+def test_lines_sharing_a_category_are_merged(env):
+    _categories(env)
+    r = receipt(env, "Coop", 9000, day="2026-11-19", items=[item("Bread", 4000, "c1", "user"),
+                                                            item("Soap", 3000, "c2", "user"),
+                                                            item("Milk", 2000, "c1", "ai")])
+    lines = _linked_view(env, r, "9.00", desc="Coop")["split_suggestion"]
+    assert [(l["amount_milliunits"], l["category_id"], l["memo"]) for l in lines] == \
+        [(-6000, "c1", "Bread, Milk"), (-3000, "c2", "Soap")]
+    assert sum(l["amount_milliunits"] for l in lines) == -9000
+
+
+def test_one_shared_category_is_suggested_for_the_row_instead_of_a_split(env):
+    _categories(env)
+    galaxus = [dict(i, category_id="c4", category_source="user") for i in GALAXUS]
+    r = receipt(env, "Galaxus", 63520, day="2026-11-19", items=galaxus)
+    view = _linked_view(env, r, "63.50")
+    assert view["split_suggestion"] == []
+    assert view["category_suggestion"] == {"category_id": "c4", "category_name": "Kids"}
+
+
+def test_one_shared_category_is_suggested_even_when_amounts_do_not_fit(env):
+    _categories(env)
+    r = receipt(env, "Galaxus", 99000, day="2026-11-19",
+                items=[item("Mug", 15400, "c4", "user"), item("Mat", 83600, "c4", "ai")])
+    view = _linked_view(env, r, "63.50")
+    assert view["split_suggestion"] == []
+    assert view["category_suggestion"]["category_id"] == "c4"
+
+
+def test_no_row_category_when_some_items_are_uncategorized(env):
+    _categories(env)
+    r = receipt(env, "Coop", 9000, day="2026-11-19", items=[item("Bread", 4000, "c1", "user"),
+                                                            item("Milk", 3000, "c1", "user"),
+                                                            item("Toy", 2000)])
+    view = _linked_view(env, r, "9.00", desc="Coop")
+    assert view["category_suggestion"] is None
+    assert [(l["amount_milliunits"], l["category_id"]) for l in view["split_suggestion"]] == [(-7000, "c1"), (-2000, "")]
