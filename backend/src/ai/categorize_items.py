@@ -1,10 +1,11 @@
 """AI categories for receipt items, only on request (spending analysis).
 
 One request per receipt: its merchant, date, uncategorized items (plus, when
-asked for one receipt, its AI-categorized items) and, when linked, the bank
-text. The household's categories and rules are the same cached prefix as row
+asked for one receipt, its AI-categorized items; asked from a transaction,
+also the items its row or split lines cover) and, when linked, the bank text.
+The household's categories and rules are the same cached prefix as row
 categorization. Receipt text is untrusted data; the answer is validated here
-and never writes items that have a user, split or trusted row category. A
+and only written to items whose source was sent, never to a user's item. A
 category the plan does not have leaves the item uncategorized, with the
 reason kept on the item. Requests go through an ``ItemCategorizer`` (Claude
 today), so another categorizer can answer the same ``ItemRequest``.
@@ -58,13 +59,17 @@ class ItemRequest:
 #: A categorizer answers one request: each requested index -> an allowed category ID, or None (not in the budget).
 ItemCategorizer = Callable[[ItemRequest], Dict[int, Optional[str]]]
 
+#: Resolved item sources sent to the AI (and that it may write), by where the request comes from. A user item
+#: choice is never sent. From a transaction, the AI also answers for items covered by the row or its split lines:
+#: the row keeps its own category and lines, and the answers only feed its receipt suggestions.
 SENT_SOURCES = ("uncategorized",)
 SENT_SOURCES_WITH_AI = ("uncategorized", "ai")
+SENT_SOURCES_FROM_ROW = ("uncategorized", "ai", "row", "split")
 
 
-def prepare(receipt: Receipt, resolved: List[dict], include_ai: bool = False) -> Optional[ItemRequest]:
-    """A request for the receipt's uncategorized items (and, with ``include_ai``, its AI ones), or None when none."""
-    sources = SENT_SOURCES_WITH_AI if include_ai else SENT_SOURCES
+def prepare(receipt: Receipt, resolved: List[dict], sources: Iterable[str] = SENT_SOURCES) -> Optional[ItemRequest]:
+    """A request for the receipt's items whose resolved source is in ``sources``, or None when there are none."""
+    sources = tuple(s for s in sources if s != "user")
     todo = [i for i in resolved if i["category_source"] in sources and not i.get("note")]
     if not todo:
         return None
@@ -105,17 +110,17 @@ def claude_categorizer(ai: AIClient, ctx: CategorizationContext) -> ItemCategori
     return lambda item_request: request(ai, ctx, item_request)
 
 
-def store(receipt: Receipt, answers: Dict[int, Optional[str]], protected: Iterable[int] = ()) -> int:
+def store(receipt: Receipt, answers: Dict[int, Optional[str]], writable: Iterable[int]) -> int:
     """Write the AI categories onto the requested items; returns how many were filled.
 
-    Never writes a user's item, nor one in ``protected`` (items now covered by a split line or a trusted row,
-    e.g. a row accepted while the request ran).
+    Writes only items in ``writable`` (see ``writable_indexes``, computed after the request, so an item that a user
+    choice, a split or an accepted row now covers is left alone) and never a user's item.
     """
     items = json.loads(receipt.items_json or "[]")
-    protected = set(protected)
+    writable = set(writable)
     filled = 0
     for index, category_id in answers.items():
-        if not 0 <= index < len(items) or index in protected or items[index].get("category_source") == "user":
+        if not 0 <= index < len(items) or index not in writable or items[index].get("category_source") == "user":
             continue
         if category_id is None:
             items[index]["category_note"] = NOT_IN_BUDGET
@@ -127,6 +132,7 @@ def store(receipt: Receipt, answers: Dict[int, Optional[str]], protected: Iterab
     return filled
 
 
-def protected_indexes(resolved: List[dict]) -> List[int]:
-    """Items whose category now comes from a split line or a trusted row: the AI must not write them."""
-    return [i["index"] for i in resolved if i["category_source"] in ("split", "row")]
+def writable_indexes(resolved: List[dict], sources: Iterable[str]) -> List[int]:
+    """Items the AI may still write: their current resolved source is one that was sent (never *user*)."""
+    sources = set(sources) - {"user"}
+    return [i["index"] for i in resolved if i["category_source"] in sources]

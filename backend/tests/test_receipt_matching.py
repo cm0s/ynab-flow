@@ -284,3 +284,78 @@ def test_can_categorize_items_needs_ai_and_an_item_left_to_categorize(env, monke
     assert _metro_view(env, jacket)["can_categorize_items"] is True                        # uncategorized item
     assert _metro_view(env, [item("Jacket", 139950, "c4", "ai")])["can_categorize_items"] is True   # AI may redo
     assert _metro_view(env, [item("Jacket", 139950, "c4", "user")])["can_categorize_items"] is False  # all yours
+
+
+def _user_categorized_view(env, items):
+    """A Metro Boutique receipt linked to a row the user set to Household (its items resolve to source *row*)."""
+    r = receipt(env, "Metro Boutique", 139950, day="2026-12-05", items=items)
+    rows = upload(env, dict(date="05.12.2026", desc="SP METRO BOUTIQUE", merchant="Metro Boutique", amount="139.95"))
+    env.client.patch("/import-rows", json={"updates": [{"id": rows[0]["id"], "edited_category": "Household",
+                                                     "edited_category_id": "c2"}]})
+    env.client.post(f"/import-rows/{rows[0]['id']}/receipts", json={"receipt_id": r.id, "action": "link"})
+    row = next(x for x in env.client.get("/import-batches/plan-1/active").json()["rows"] if x["id"] == rows[0]["id"])
+    return r, next(v for v in row["receipts"] if v["receipt_id"] == r.id)
+
+
+def test_transaction_offers_categorize_with_ai_although_the_user_chose_the_row_category(env, monkeypatch):
+    from src.main import app
+    app.state.ai_transport = None
+    _categories(env)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    r, view = _user_categorized_view(env, [item("Running shoes", 139950)])
+    assert view["can_categorize_items"] is True
+    assert env.client.get(f"/receipts/{r.id}").json()["can_categorize_items"] is False    # details keep their rule
+    _, view = _user_categorized_view(env, [item("Running shoes", 139950, "c4", "user")])
+    assert view["can_categorize_items"] is False                                          # only your item choices
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    _, view = _user_categorized_view(env, [item("Running shoes", 139950)])
+    assert view["can_categorize_items"] is False                                          # AI off
+
+
+def test_ai_categories_under_a_user_row_category_are_offered_as_suggestions(env):
+    _categories(env)
+    r, view = _user_categorized_view(env, [item("Running shoes", 139950, "c4", "ai")])
+    assert view["category_suggestion"] == {"category_id": "c4", "category_name": "Kids"}
+    assert [(i["category_name"], i["category_source"]) for i in env.client.get(f"/receipts/{r.id}").json()["items"]] \
+        == [("Household", "row")]                                                         # still counted under the row
+    _, view = _user_categorized_view(env, [item("Shoes", 100000, "c4", "ai"), item("Socks", 39950, "c1", "ai")])
+    assert view["category_suggestion"] is None
+    assert [(l["amount_milliunits"], l["category_id"]) for l in view["split_suggestion"]] == [(-100000, "c4"),
+                                                                                          (-39950, "c1")]
+
+
+# --- Memo suggestion: the item text when the receipt leads to one category, not a split ---
+
+def test_memo_suggestion_for_one_item(env):
+    _categories(env)
+    view = _metro_view(env, [item("Running  shoes", 139950)])
+    assert view["memo_suggestion"] == "Running shoes"
+
+
+def test_memo_suggestion_for_items_sharing_one_category(env):
+    _categories(env)
+    r = receipt(env, "Coop", 6000, day="2026-11-19", items=[item("Bread", 4000, "c1", "ai"),
+                                                            item("Milk", 2000, "c1", "user")])
+    view = _linked_view(env, r, "6.00", desc="Coop")
+    assert view["category_suggestion"]["category_id"] == "c1" and view["memo_suggestion"] == "Bread, Milk"
+
+
+def test_no_memo_suggestion_when_a_split_is_suggested_or_categories_differ(env):
+    _categories(env)
+    r = receipt(env, "Coop", 6000, day="2026-11-19", items=[item("Bread", 4000, "c1", "ai"),
+                                                            item("Soap", 2000, "c2", "ai")])
+    view = _linked_view(env, r, "6.00", desc="Coop")
+    assert view["split_suggestion"] and view["memo_suggestion"] is None
+    r = receipt(env, "Coop", 9900, day="2026-11-20", items=[item("Bread", 4000), item("Soap", 2000)])
+    assert _linked_view(env, r, "99.00", desc="Coop")["memo_suggestion"] is None          # no split, no category
+
+
+def test_no_memo_suggestion_for_a_proposed_receipt_or_items_without_text(env):
+    _categories(env)
+    r = receipt(env, "Metro Boutique", 139950, day="2026-12-05", items=[item("Running shoes", 139950)])
+    rows = upload(env, dict(date="05.12.2026", desc="SP METRO BOUTIQUE", merchant="Metro Boutique", amount="139.95"))
+    env.client.post(f"/import-rows/{rows[0]['id']}/receipts", json={"receipt_id": r.id, "action": "unlink"})
+    row = next(x for x in env.client.get("/import-batches/plan-1/active").json()["rows"] if x["id"] == rows[0]["id"])
+    proposed = [v for v in row["receipts"] if v["receipt_id"] == r.id and v["state"] != "linked"]
+    assert proposed and all(v["memo_suggestion"] is None for v in proposed)
+    assert _metro_view(env, [item("", 139950)])["memo_suggestion"] is None

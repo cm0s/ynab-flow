@@ -1488,7 +1488,8 @@ def categorize_receipt_items(req: CategorizeItemsRequest, db: Session = Depends(
             if str(error) not in counts["errors"]:
                 counts["errors"].append(str(error))
             continue
-        counts["items_filled"] += ci.store(receipt, answers, ci.protected_indexes(resolve(receipt, directory)))
+        counts["items_filled"] += ci.store(receipt, answers,
+                                           ci.writable_indexes(resolve(receipt, directory), ci.SENT_SOURCES))
     ai.flush_usage(db)
     db.commit()
     return counts
@@ -1504,7 +1505,9 @@ def categorize_one_receipt(receipt_id: str, req: CategorizeReceiptRequest, db: S
                            _user: str = Depends(verify_token)):
     """AI categories for one receipt's uncategorized and AI-categorized items (estimate first with estimate_only).
 
-    User choices, split lines and trusted row categories are never changed; a failure leaves the items unchanged.
+    With ``row_id`` (asked from a transaction), items covered by the row's category or split lines are sent too, so
+    the receipt suggestions can propose another category or a split; the row itself is never changed. User item
+    choices are never sent or changed; a failure leaves the items unchanged.
     """
     from src.ai import categorize_items as ci
     from src.ai.categorize import CategorizationContext
@@ -1515,11 +1518,15 @@ def categorize_one_receipt(receipt_id: str, req: CategorizeReceiptRequest, db: S
     if row is not None and not req.plan_id and row.batch is not None:
         req.plan_id = row.batch.plan_id                # the transaction's own budget
     directory = _plan_directory(db, req.plan_id)
-    prepared = ci.prepare(receipt, resolve(receipt, directory), include_ai=True)
+    # From a transaction, items its row or split lines cover are sent too; only user item choices are kept
+    sources = ci.SENT_SOURCES_FROM_ROW if row is not None else ci.SENT_SOURCES_WITH_AI
+    prepared = ci.prepare(receipt, resolve(receipt, directory), sources)
     if req.estimate_only:
         return _ai_estimate(db, "categorize_items", 1 if prepared else 0)
     if prepared is None:
-        raise HTTPException(status_code=422, detail="Every item already has your, a split or the transaction's category.")
+        raise HTTPException(status_code=422, detail=(
+            "Every item already has your category." if row is not None
+            else "Every item already has your, a split or the transaction's category."))
     s = settings.current(db)
     ai = _ai_client(db, s)
     if ai is None:
@@ -1531,7 +1538,7 @@ def categorize_one_receipt(receipt_id: str, req: CategorizeReceiptRequest, db: S
         ai.flush_usage(db)                             # usage is recorded; the items are unchanged
         db.commit()
         raise HTTPException(status_code=409 if isinstance(error, BudgetExceeded) else 502, detail=str(error)) from error
-    filled = ci.store(receipt, answers, ci.protected_indexes(resolve(receipt, directory)))
+    filled = ci.store(receipt, answers, ci.writable_indexes(resolve(receipt, directory), sources))
     ai.flush_usage(db)
     db.commit()
     db.refresh(receipt)

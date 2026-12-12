@@ -212,3 +212,18 @@ def test_unreviewed_row_prediction_leaves_items_uncategorized_until_accepted(pla
     report = spending(env, group="category")
     assert receipt.id not in report["uncategorized_receipt_ids"] and report["uncategorized_share"] == 0.0
     assert {l["receipt_id"] for g in report["groups"] if g["label"] == "Household" for l in g["lines"]} == {receipt.id}
+
+
+def test_ai_run_from_the_transaction_keeps_items_under_the_user_row_category(plan):
+    env = plan
+    receipt = add_receipt(env, merchant="Migros", total_milliunits=84900, purchase_date="2026-10-03",
+                          items_json=items(("Bio Milch", 62400), ("Javel", 22500)))
+    row_id = link(env, receipt, "05.10.2026", "Migros", "84.90")
+    env.client.patch("/import-rows", json={"updates": [{"id": row_id, "edited_category": "Household",
+                                                     "edited_category_id": "c2"}]})
+    with_ai(env.monkeypatch, answer_with(lambda d: "c1"))
+    out = env.client.post(f"/receipts/{receipt.id}/categorize-items", json={"plan_id": "plan-1", "row_id": row_id})
+    assert out.json()["items_filled"] == 2
+    report = spending(env, group="category")
+    assert {g["label"] for g in report["groups"] if any(l["receipt_id"] == receipt.id for l in g["lines"])} == \
+        {"Household"}                                    # the AI's Groceries waits until the user applies it
