@@ -439,3 +439,88 @@ def test_categorize_one_receipt_with_ai_off_or_failing_changes_nothing(env, monk
     assert env.client.post(url, json={}).status_code == 502
     assert [i["category_source"] for i in env.client.get(f"/receipts/{receipt.id}").json()["items"]] == ["uncategorized"]
     app.state.ai_transport = None
+
+
+# --- Categorize from a transaction whose category the user already chose (row or split) ---
+
+def stored_sources(env, receipt):
+    env.db.refresh(receipt)
+    return [(i.get("category_id"), i.get("category_source")) for i in json.loads(receipt.items_json)]
+
+
+def user_categorized_migros(env):
+    """Migros receipt linked to a row the user set to Household: its items resolve to source *row*."""
+    household(env)
+    receipt = migros_receipt(env)
+    row_id = migros_row(env, receipt)
+    r = env.db.get(ImportRow, row_id)
+    r.edited_category_id, r.edited_category, r.edited_memo = "c2", "Household", "weekly shop"
+    env.db.commit()
+    return receipt, row_id
+
+
+def test_from_the_transaction_a_user_categorized_row_is_categorized_too(env, monkeypatch):
+    receipt, row_id = user_categorized_migros(env)
+    url = f"/receipts/{receipt.id}/categorize-items"
+    assert env.client.post(url, json={"estimate_only": True, "row_id": row_id}).json()["requests"] == 1
+    transport = with_ai(monkeypatch, item_answer(lambda d: "c1" if d == "Bio Milch" else "c2"))
+    out = env.client.post(url, json={"row_id": row_id}).json()
+    assert out["items_filled"] == 2 and len(transport.requests) == 1
+    assert stored_sources(env, receipt) == [("c1", "ai"), ("c2", "ai")]
+    # the row is the household's choice: items still count under it, and the row itself is unchanged
+    assert categories(env, receipt) == [("Bio Milch", "Household", "row"), ("Javel", "Household", "row")]
+    row = out["row"]
+    assert (row["edited_category_id"], row["edited_memo"], row["status"], row["splits"]) == \
+        ("c2", "weekly shop", "pending", [])
+    view = next(v for v in row["receipts"] if v["receipt_id"] == receipt.id)
+    assert [line["category_id"] for line in view["split_suggestion"]] == ["c1", "c2"]
+
+
+def test_from_the_transaction_a_split_row_keeps_its_lines(env, monkeypatch):
+    household(env)
+    receipt = migros_receipt(env)
+    row_id = migros_row(env, receipt)
+    lines = [{"amount_milliunits": -62400, "category_id": "c2", "memo": "Bio Milch"},
+             {"amount_milliunits": -22500, "category_id": "c1", "memo": "Javel"}]
+    env.client.put(f"/import-rows/{row_id}/splits", json={"lines": lines})
+    with_ai(monkeypatch, item_answer(lambda d: "c1" if d == "Bio Milch" else "c2"))
+    out = env.client.post(f"/receipts/{receipt.id}/categorize-items", json={"row_id": row_id}).json()
+    assert stored_sources(env, receipt) == [("c1", "ai"), ("c2", "ai")]
+    assert [(s["category_id"], s["amount_milliunits"]) for s in out["row"]["splits"]] == [("c2", -62400), ("c1", -22500)]
+    view = next(v for v in out["row"]["receipts"] if v["receipt_id"] == receipt.id)
+    assert [line["category_id"] for line in view["split_suggestion"]] == ["c1", "c2"]
+
+
+def test_from_the_transaction_user_items_are_never_sent(env, monkeypatch):
+    receipt, row_id = user_categorized_migros(env)
+    env.client.put(f"/receipts/{receipt.id}/items/1/category", json={"category_id": "c1"})      # the user's Javel
+    transport = with_ai(monkeypatch, item_answer(lambda d: "c2"))
+    env.client.post(f"/receipts/{receipt.id}/categorize-items", json={"row_id": row_id})
+    assert "Javel" not in transport.requests[0][0]["messages"][0]["content"][0]["text"]
+    assert stored_sources(env, receipt) == [("c2", "ai"), ("c1", "user")]
+    env.client.put(f"/receipts/{receipt.id}/items/0/category", json={"category_id": "c1"})
+    url = f"/receipts/{receipt.id}/categorize-items"
+    assert env.client.post(url, json={"estimate_only": True, "row_id": row_id}).json()["requests"] == 0
+    assert env.client.post(url, json={"row_id": row_id}).status_code == 422
+
+
+def test_store_skips_items_that_became_user_choices_during_the_request():
+    from src.ai import categorize_items as ci
+    receipt = Receipt(items_json=json.dumps([{"description": "A"}, {"description": "B", "category_id": "c1",
+                                                                     "category_source": "user"}]))
+    resolved = [{"index": 0, "category_source": "row"}, {"index": 1, "category_source": "user"}]
+    writable = ci.writable_indexes(resolved, ci.SENT_SOURCES_FROM_ROW)
+    assert writable == [0]
+    assert ci.store(receipt, {0: "c2", 1: "c2"}, writable) == 1
+    assert [(i.get("category_id"), i.get("category_source")) for i in json.loads(receipt.items_json)] == \
+        [("c2", "ai"), ("c1", "user")]
+
+
+def test_without_the_transaction_row_and_split_items_stay_protected(env, monkeypatch):
+    receipt, _ = user_categorized_migros(env)
+    transport = with_ai(monkeypatch, item_answer(lambda d: "c1"))
+    url = f"/receipts/{receipt.id}/categorize-items"
+    assert env.client.post(url, json={"estimate_only": True}).json()["requests"] == 0
+    assert env.client.post(url, json={}).status_code == 422
+    assert env.client.post("/receipts/categorize-items", json={"receipt_ids": [receipt.id]}).json()["receipts"] == 0
+    assert transport.requests == [] and stored_sources(env, receipt) == [(None, None), (None, None)]

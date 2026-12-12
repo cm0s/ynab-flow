@@ -329,18 +329,38 @@ def suggestions(receipt: Receipt, row: ImportRow,
     return (lines if len(lines) >= 2 else []), None
 
 
-def can_categorize_items(receipt: Receipt, directory: CategoryDirectory) -> bool:
-    """Whether "Categorize with AI" has work: an item that is uncategorized or was categorized by the AI."""
-    return any(i["category_source"] in ("uncategorized", "ai") and not i.get("note")
-               for i in resolve_items(receipt, directory))
+def memo_suggestion(receipt: Receipt, row: ImportRow, shared_category: bool) -> Optional[str]:
+    """The item descriptions to add to the row's memo, joined with ", ": those that fit the row, else all items.
+
+    Offered when the receipt does not lead to a split: one item, or all items sharing one category
+    (``shared_category``). None otherwise, or when the items have no description.
+    """
+    considered = _fit(receipt, row) or _indexed_items(receipt) or receipt_items_indexed(receipt)
+    if len(considered) != 1 and not shared_category:
+        return None
+    by_index = {i["index"]: i for i in receipt_items_indexed(receipt)}   # descriptions without the gap note
+    texts = [" ".join((by_index[i["index"]].get("description") or "").split()) for i in considered]
+    text = ", ".join(t for t in texts if t)
+    return text or None
+
+
+def can_categorize_items(receipt: Receipt, directory: CategoryDirectory, from_row: bool = False) -> bool:
+    """Whether "Categorize with AI" has work: an item that is uncategorized or was categorized by the AI.
+
+    Asked from a transaction (``from_row``), items covered by the row's category or split lines count too: only
+    the user's item choices are left alone.
+    """
+    sources = ("uncategorized", "ai", "row", "split") if from_row else ("uncategorized", "ai")
+    return any(i["category_source"] in sources and not i.get("note") for i in resolve_items(receipt, directory))
 
 
 def receipt_views(row: ImportRow, directory: Optional[CategoryDirectory] = None, ai_on: bool = False) -> List[dict]:
     """Receipt evidence for the review table (rejected pairs are hidden).
 
     With the plan's category directory, primary receipts also suggest item
-    categories for the split, or one ``category_suggestion`` for the row, and
-    say whether AI could categorize their items (``can_categorize_items``).
+    categories for the split, or one ``category_suggestion`` for the row with
+    the items as ``memo_suggestion``, and say whether AI could categorize their
+    items (``can_categorize_items``).
     """
     views = []
     for m in sorted(row.receipt_matches, key=lambda m: (m.state != "linked", -m.score)):
@@ -355,7 +375,9 @@ def receipt_views(row: ImportRow, directory: Optional[CategoryDirectory] = None,
             "currency": r.currency, "status": r.status, "items": _items(r),
             "mailboxes": sorted({s.mailbox for s in r.sources}),
             "split_suggestion": lines, "category_suggestion": category,
+            "memo_suggestion": (memo_suggestion(r, row, category is not None)
+                                if m.role == "primary" and m.state == "linked" and not lines else None),
             "can_categorize_items": bool(ai_on and directory is not None and m.role == "primary"
-                                         and can_categorize_items(r, directory)),
+                                         and can_categorize_items(r, directory, from_row=True)),
         })
     return views

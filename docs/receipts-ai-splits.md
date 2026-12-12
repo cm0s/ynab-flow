@@ -33,6 +33,16 @@ The bank amount, date, account and import identity never change.
   would be pointless: "Use receipt category" is offered instead, in the split
   editor and in the receipt popover. It sets that category on the row (and
   clears any saved split lines); the row stays pending until you approve it.
+- When the receipt leads to one category rather than a split (one item, or
+  all items sharing one category), the receipt popover also offers "Add item
+  to memo": it appends the item names (joined with ", ") to the row's memo
+  after " · ", e.g. `WWW.OCHSNER-SPORT.CH, DIETIKON · Running shoes`, cut to
+  YNAB's 200 characters. It is your memo edit; the category and status do
+  not change, and the button is hidden once the memo contains the text.
+- The receipt popover always stays on screen: it opens above its badge when
+  there is more room there, is no taller than the visible space (its content
+  scrolls), follows the badge when the table scrolls and closes when the badge
+  scrolls out of view.
 
 **Pushing**: a split row is sent as one YNAB transaction with
 `category_id: null` and `subtransactions` (amount, category, optional memo and
@@ -160,10 +170,12 @@ unpushed rows of the active import (transfers and repayments excluded, within
 returns the row; rows carry their receipt evidence in `receipts`. Each primary receipt view carries
 `split_suggestion` (lines with `amount_milliunits`, `category_id`, `memo`,
 `origin: "receipt"`), `category_suggestion` (`{category_id, category_name}`
-when all items share one chosen category, else `null`) and
-`can_categorize_items` (AI is on and an item is uncategorized or was
-categorized by AI: the popover then offers "Categorize with AI"). The receipt
-detail carries the same `can_categorize_items`.
+when all items share one chosen category, else `null`), `memo_suggestion`
+(the item names for "Add item to memo" when the linked receipt leads to one
+category rather than a split, else `null`) and `can_categorize_items` (AI is
+on and an item has no category of yours: the popover then offers
+"Categorize with AI"). The receipt detail carries its own
+`can_categorize_items`: an item is uncategorized or was categorized by AI.
 
 ## Reviewing and correcting receipts
 
@@ -313,11 +325,17 @@ in view:
 **Categorize with AI** does the same for one receipt, where the items are in
 view:
 - **Where:** in the receipt details (Items header), and in the 🧾 popover of
-  a transaction for its linked receipt. It is offered only when AI is on and
-  an item is uncategorized or was categorized by AI.
+  a transaction for its linked receipt. It is offered only when AI is on and,
+  in the details, an item is uncategorized or was categorized by AI; in the
+  popover, an item has no category of yours, even when you already set,
+  accepted or split the transaction.
 - **What:** one request with the uncategorized items and, unlike the bulk
-  action, the AI-categorized ones too, so asking again can improve them. Your
-  choices, split lines and trusted row categories stay as they are.
+  action, the AI-categorized ones too, so asking again can improve them. From
+  a transaction, the items its category or split lines cover are sent too:
+  the AI's answers are stored on the items and only feed "Use receipt
+  category" / "Use receipt split"; the items keep counting under the row's
+  category or split lines until you apply one. Your item choices are never
+  sent or changed.
 - **Before:** the estimated cost and the budget left are shown first.
 - **After:** the details refresh; from a transaction, the popover refreshes
   too, so "Use receipt category" or "Use receipt split" can take the new

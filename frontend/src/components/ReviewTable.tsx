@@ -529,7 +529,9 @@ export default function ReviewTable({ rows, categoryGroups, payees, onUpdateRow,
                         {onRowReplaced && (
                           <ReceiptBadge row={row} onRowReplaced={onRowReplaced} onOpenReceipt={onOpenReceipt}
                             categorySuggestion={receiptCategorySuggestion(row)}
-                            onUseCategory={(s) => applyReceiptCategory(row, originalIndex, s)} />
+                            onUseCategory={(s) => applyReceiptCategory(row, originalIndex, s)}
+                            memo={displayMemo}
+                            onUseMemo={(m) => onUpdateRow(originalIndex, { editedMemo: m })} />
                         )}
                       </span>
                     )}

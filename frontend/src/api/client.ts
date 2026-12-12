@@ -133,6 +133,8 @@ export interface ReceiptView {
   split_suggestion: SplitLineData[];
   /** Set when every receipt item has the same category chosen by the user or the AI: use it instead of a split. */
   category_suggestion: CategorySuggestion | null;
+  /** Item text to add to the row's memo, when the receipt leads to one category rather than a split. */
+  memo_suggestion?: string | null;
   /** AI is on and an item of this (primary) receipt is uncategorized or was categorized by the AI. */
   can_categorize_items: boolean;
 }
@@ -693,9 +695,10 @@ export const classifyReceipt = (id: string, as: 'receipt' | 'not_receipt', planI
 export const estimateReread = (id: string) =>
   request<AIEstimate>(`/receipts/${id}/reread`, { method: 'POST', body: JSON.stringify({ estimate_only: true }) });
 /* AI item categories for one receipt (uncategorized and AI items; never yours, a split's or an approved row's) */
-export const estimateCategorizeReceipt = (id: string, planId?: string) =>
+/** With rowId (asked from a transaction), items its category or split lines cover are counted too. */
+export const estimateCategorizeReceipt = (id: string, planId?: string, rowId?: string) =>
   request<AIEstimate>(`/receipts/${id}/categorize-items`, {
-    method: 'POST', body: JSON.stringify({ plan_id: planId ?? null, estimate_only: true }),
+    method: 'POST', body: JSON.stringify({ plan_id: planId ?? null, estimate_only: true, row_id: rowId ?? null }),
   });
 /** With rowId, the transaction showing this receipt comes back refreshed as `row`. */
 export const categorizeReceipt = (id: string, planId?: string, rowId?: string) =>
