@@ -18,6 +18,9 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_AI_MODEL = "claude-sonnet-5-5"
 STORED_KEY, STORED_MODEL, STORED_EXTRACTION_MODEL = "anthropic_api_key", "ai_model", "ai_extraction_model"
+STORED_ITEMS_MODEL = "ai_items_model"
+DEFAULT_ITEMS_MODEL = "claude-sonnet-5-5"   # item categorization is a judgment call; cost per receipt stays tiny
+SAME_AS_SUGGESTIONS = "same"                # stored or env value: use the suggestions model
 NO_KEY_REASON = "AI is off: add an API key in Settings, or set ANTHROPIC_API_KEY in backend/.env."
 UNREADABLE_KEY_REASON = ("AI is off: the API key saved in Settings can no longer be read (SETTINGS_ENCRYPTION_KEY "
                          "changed or is missing). Enter the key again in Settings.")
@@ -45,12 +48,14 @@ class Settings:
     anthropic_api_key: str = field(default="", repr=False)
     ai_model: str = DEFAULT_AI_MODEL
     ai_extraction_model: str = DEFAULT_AI_MODEL
+    ai_items_model: str = DEFAULT_ITEMS_MODEL
     ai_monthly_budget_usd: float = 10.0
     ai_max_concurrency: int = 4
     key_source: str = ""                    # app | env | "" (no key)
     key_state: str = ""                     # unreadable: a key stored in the app could not be decrypted
     model_source: str = "default"           # app | env | default
     extraction_model_source: str = "same"   # app | env | same (as the suggestions model)
+    items_model_source: str = "default"     # app | env | default; "same" is reported as app-same or env-same
     errors: List[str] = field(default_factory=list)  # invalid values, reported by features()
 
     @property
@@ -112,6 +117,11 @@ def load_settings(env: Optional[dict] = None, stored: Optional[dict] = None) -> 
     ai_model, model_source = (ai_model, model_source) if ai_model else (DEFAULT_AI_MODEL, "default")
     extraction_model, extraction_source = _pick(stored.get(STORED_EXTRACTION_MODEL), env.get("AI_EXTRACTION_MODEL"))
     extraction_model, extraction_source = (extraction_model, extraction_source) if extraction_model else (ai_model, "same")
+    items_model, items_source = _pick(stored.get(STORED_ITEMS_MODEL), env.get("AI_ITEMS_MODEL"))
+    if not items_model:
+        items_model, items_source = DEFAULT_ITEMS_MODEL, "default"
+    elif items_model == SAME_AS_SUGGESTIONS:
+        items_model, items_source = ai_model, f"{items_source}-same"
     return Settings(
         bridge_host=env.get("BRIDGE_IMAP_HOST", "").strip() or "127.0.0.1",
         bridge_port=_number(env, "BRIDGE_IMAP_PORT", 1143, int, errors, minimum=1),
@@ -122,11 +132,13 @@ def load_settings(env: Optional[dict] = None, stored: Optional[dict] = None) -> 
         anthropic_api_key=api_key,
         ai_model=ai_model,
         ai_extraction_model=extraction_model,
+        ai_items_model=items_model,
         ai_monthly_budget_usd=_number(env, "AI_MONTHLY_BUDGET_USD", 10.0, float, errors, minimum=0),
         ai_max_concurrency=_number(env, "AI_MAX_CONCURRENCY", 4, int, errors, minimum=1),
         key_source=key_source,
         model_source=model_source,
         extraction_model_source=extraction_source,
+        items_model_source=items_source,
         errors=errors,
     )
 
@@ -255,7 +267,7 @@ def ai_feature(s: Settings) -> dict:
     except ImportError:
         return {"enabled": False, "reason": "The anthropic package is not installed (pip install -r requirements.txt)."}
     return {"enabled": True, "reason": "AI suggestions are available on request.", "model": s.ai_model,
-            "extraction_model": s.ai_extraction_model, "monthly_budget_usd": s.ai_monthly_budget_usd}
+            "extraction_model": s.ai_extraction_model, "items_model": s.ai_items_model, "monthly_budget_usd": s.ai_monthly_budget_usd}
 
 
 def features(s: Optional[Settings] = None) -> dict:

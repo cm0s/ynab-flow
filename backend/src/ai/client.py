@@ -121,8 +121,12 @@ PURPOSES = ("categorize", "extract", "categorize_items")
 
 
 def model_for(settings: Settings, purpose: str) -> str:
-    """The model that runs requests of this purpose: receipt reading has its own, everything else the suggestions model."""
-    return settings.ai_extraction_model if purpose == "extract" else settings.ai_model
+    """The model that runs requests of this purpose: receipt reading and item categorization have their own."""
+    if purpose == "extract":
+        return settings.ai_extraction_model
+    if purpose == "categorize_items":
+        return settings.ai_items_model
+    return settings.ai_model
 
 
 def estimate_request_cost(db: Session, purpose: str, model: str) -> float:

@@ -3,13 +3,14 @@
 Only the user's and the AI's choices are stored on the item; the others are
 resolved when asked, so later row edits and splits are reflected at once.
 Order: user > linked row's split line for the item > linked row's single
-category > AI > uncategorized.
+category when trusted (see ``trusted``) > AI > uncategorized.
 """
 
 from typing import List, Optional
 
 from src.categories import CategoryDirectory
 from src.models import ImportRow, Receipt
+from src.precedence import user_edited
 from src.reconciliation import COMPLETED
 from src.receipts.review import items as receipt_items
 
@@ -35,9 +36,17 @@ def linked_rows(receipt: Receipt) -> List[ImportRow]:
     return [m.row for m in receipt.matches if m.state == "linked" and m.role == "primary" and m.row is not None]
 
 
+def trusted(row: ImportRow) -> bool:
+    """A row whose category the household stands behind: in YNAB, edited by the user, or accepted.
+
+    An unreviewed prediction (pending, or ignored) never counts as an item category.
+    """
+    return row.write_state in COMPLETED or user_edited(row, "category") or row.status == "accepted"
+
+
 def row_category(row: ImportRow, directory: Optional[CategoryDirectory] = None) -> Optional[str]:
-    """The category the row has or was pushed with (split rows have none); names only when no id was kept."""
-    if row.splits:
+    """The category the row has or was pushed with, when trusted (split rows have none); names only when no id was kept."""
+    if row.splits or not trusted(row):
         return None
     pushed = row.write_state in COMPLETED
     found = (row.sent_category_id if pushed else None) or row.edited_category_id or row.category_id

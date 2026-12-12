@@ -267,6 +267,48 @@ def test_items_take_split_lines_then_row_category(env):
     assert categories(env, receipt) == [("Bio Milch", "Household", "row"), ("Javel", "Household", "row")]
 
 
+def _predict(env, row_id, category_id="c2", name="Household", status="pending"):
+    """Give the row an unreviewed prediction, as the pipeline would (no user edit)."""
+    r = env.db.get(ImportRow, row_id)
+    r.category_id, r.category = category_id, name
+    r.edited_category_id, r.edited_category = category_id, name
+    r.status = status
+    env.db.commit()
+    return r
+
+
+def test_unreviewed_row_prediction_does_not_categorize_items(env):
+    household(env)
+    receipt = migros_receipt(env)
+    _predict(env, migros_row(env, receipt))
+    assert categories(env, receipt) == [("Bio Milch", None, "uncategorized"), ("Javel", None, "uncategorized")]
+
+
+def test_accepting_the_row_makes_its_category_count_for_items(env):
+    household(env)
+    receipt = migros_receipt(env)
+    row_id = migros_row(env, receipt)
+    _predict(env, row_id)
+    env.client.patch("/import-rows", json={"updates": [{"id": row_id, "status": "accepted"}]})
+    assert categories(env, receipt) == [("Bio Milch", "Household", "row"), ("Javel", "Household", "row")]
+
+
+def test_row_in_ynab_counts_with_its_sent_category(env):
+    household(env)
+    receipt = migros_receipt(env)
+    r = _predict(env, migros_row(env, receipt))
+    r.write_state, r.sent_category_id, r.sent_category = "created", "c1", "Groceries"
+    env.db.commit()
+    assert categories(env, receipt) == [("Bio Milch", "Groceries", "row"), ("Javel", "Groceries", "row")]
+
+
+def test_ignored_row_does_not_categorize_items(env):
+    household(env)
+    receipt = migros_receipt(env)
+    _predict(env, migros_row(env, receipt), status="ignored")
+    assert [c[2] for c in categories(env, receipt)] == ["uncategorized", "uncategorized"]
+
+
 def test_split_lines_by_position_when_descriptions_differ(env):
     household(env)
     receipt = migros_receipt(env)
@@ -308,3 +350,92 @@ def test_user_category_wins_and_freezes_the_items(env, bridge, monkeypatch):
     assert reread["items"][1]["category_source"] == "user"
     cleared = env.client.put(f"/receipts/{receipt.id}/items/1/category", json={"category_id": None}).json()
     assert cleared["items"][1]["category_source"] == "row"
+
+
+# --- Categorize one receipt's items with AI (details page and transaction popover) ---
+
+def item_answer(category_for):
+    """A fake AI answer giving category_for(description) to every requested item."""
+    import re
+
+    def make(request, output_type):
+        data = json.loads(re.search(r"<receipt>\n(.*)\n</receipt>", request["messages"][0]["content"][0]["text"],
+                                    re.S).group(1))
+        return output_type(items=[{"index": i["index"], "category_id": category_for(i["description"])}
+                                  for i in data["items"]])
+    return make
+
+
+def metro(env):
+    """The Metro Boutique case: one jacket, linked to a pending row whose category is an unreviewed guess."""
+    household(env)
+    receipt = add_receipt(env, merchant="Metro Boutique", total_milliunits=139950, purchase_date="2026-12-05",
+                          items_json=json.dumps([{"description": "Abelli 2.0 veste bomber ouatee - Jet Black, XL",
+                                                  "quantity": 1, "amount_milliunits": 139950}]))
+    out = env.upload(build([row(date="05.12.2026", desc="SP METRO BOUTIQUE", merchant="Metro Boutique",
+                                amount="139.95")])).json()
+    row_id = out["rows"][0]["id"]
+    env.client.post(f"/receipts/{receipt.id}/links", json={"row_id": row_id, "action": "link"})
+    r = env.db.get(ImportRow, row_id)
+    r.category_id = r.edited_category_id = "c1"
+    r.category = r.edited_category = "Groceries"
+    r.status = "pending"
+    env.db.commit()
+    return receipt, row_id
+
+
+def test_categorize_one_receipt_estimate_then_run_and_refresh_the_transaction(env, monkeypatch):
+    receipt, row_id = metro(env)
+    url = f"/receipts/{receipt.id}/categorize-items"
+    estimate = env.client.post(url, json={"plan_id": "plan-1", "estimate_only": True}).json()
+    assert estimate["requests"] == 1 and estimate["model"] == "claude-sonnet-5-5"
+    assert {"estimate_usd", "spent_usd", "budget_usd", "remaining_usd"} <= set(estimate)
+    transport = with_ai(monkeypatch, item_answer(lambda d: "c2"))
+    out = env.client.post(url, json={"plan_id": "plan-1", "row_id": row_id}).json()
+    assert out["items_filled"] == 1
+    assert [(i["category_name"], i["category_source"]) for i in out["items"]] == [("Household", "ai")]
+    view = next(v for v in out["row"]["receipts"] if v["receipt_id"] == receipt.id)
+    assert view["category_suggestion"] == {"category_id": "c2", "category_name": "Household"}
+    assert (out["row"]["edited_category_id"], out["row"]["status"]) == ("c1", "pending")     # transaction unchanged
+    assert out["can_categorize_items"] is True                  # the AI's own category may be redone
+    assert len(transport.requests) == 1 and "veste bomber" in transport.requests[0][0]["messages"][0]["content"][0]["text"]
+    assert env.db.query(AIUsage).filter_by(purpose="categorize_items").count() == 1
+
+
+def test_categorize_again_replaces_ai_items_but_never_user_items(env, monkeypatch):
+    household(env)
+    receipt = migros_receipt(env)
+    env.client.put(f"/receipts/{receipt.id}/items/1/category", json={"category_id": "c1"})      # the user's Javel
+    url = f"/receipts/{receipt.id}/categorize-items"
+    with_ai(monkeypatch, item_answer(lambda d: "c1"))
+    env.client.post(url, json={})
+    transport = with_ai(monkeypatch, item_answer(lambda d: "c2"))
+    out = env.client.post(url, json={}).json()
+    assert [(i["category_name"], i["category_source"]) for i in out["items"]] == \
+        [("Household", "ai"), ("Groceries", "user")]
+    assert "Javel" not in transport.requests[0][0]["messages"][0]["content"][0]["text"]
+
+
+def test_nothing_to_categorize_makes_no_request(env, monkeypatch):
+    household(env)
+    receipt = migros_receipt(env)
+    for index in (0, 1):
+        env.client.put(f"/receipts/{receipt.id}/items/{index}/category", json={"category_id": "c1"})
+    transport = with_ai(monkeypatch, item_answer(lambda d: "c2"))
+    url = f"/receipts/{receipt.id}/categorize-items"
+    assert env.client.get(f"/receipts/{receipt.id}").json()["can_categorize_items"] is False
+    assert env.client.post(url, json={"estimate_only": True}).json()["requests"] == 0
+    assert env.client.post(url, json={}).status_code == 422
+    assert transport.requests == [] and env.db.query(AIUsage).count() == 0
+
+
+def test_categorize_one_receipt_with_ai_off_or_failing_changes_nothing(env, monkeypatch):
+    receipt, _ = metro(env)
+    url = f"/receipts/{receipt.id}/categorize-items"
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    app.state.ai_transport = None                     # no key and no injected transport: AI is off
+    assert env.client.post(url, json={}).status_code == 409
+    with_ai(monkeypatch, refusal())
+    assert env.client.post(url, json={}).status_code == 502
+    assert [i["category_source"] for i in env.client.get(f"/receipts/{receipt.id}").json()["items"]] == ["uncategorized"]
+    app.state.ai_transport = None

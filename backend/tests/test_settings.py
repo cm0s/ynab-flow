@@ -7,7 +7,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from src.models import AppSetting, Base
-from src.settings import (STORED_EXTRACTION_MODEL, STORED_KEY, STORED_MODEL, SettingsError, current,
+from src.settings import (STORED_EXTRACTION_MODEL, STORED_ITEMS_MODEL, STORED_KEY, STORED_MODEL, SettingsError, current,
                           encrypt_secret, encryption_status, features, load_settings, save_value)
 
 MAILBOX_ENV = {
@@ -122,6 +122,32 @@ def test_reading_model_follows_suggestions_until_set(db):
     save_value(db, STORED_EXTRACTION_MODEL, None)          # back to "same as suggestions"
     db.commit()
     assert current(db, {}).ai_extraction_model == "claude-opus-5-5"
+
+
+def test_items_model_defaults_to_sonnet_independently_of_suggestions(db):
+    save_value(db, STORED_MODEL, "claude-haiku-5-5")
+    db.commit()
+    s = current(db, {})
+    assert (s.ai_items_model, s.items_model_source) == ("claude-sonnet-5-5", "default")
+    assert s.ai_model == "claude-haiku-5-5"
+
+
+def test_items_model_from_env_app_or_same_as_suggestions(db):
+    env = {"AI_MODEL": "claude-haiku-5-5", "AI_ITEMS_MODEL": "claude-opus-5-5"}
+    assert (current(db, env).ai_items_model, current(db, env).items_model_source) == ("claude-opus-5-5", "env")
+    save_value(db, STORED_ITEMS_MODEL, "claude-haiku-5-5")
+    db.commit()
+    assert (current(db, env).ai_items_model, current(db, env).items_model_source) == ("claude-haiku-5-5", "app")
+    save_value(db, STORED_ITEMS_MODEL, "same")
+    db.commit()
+    s = current(db, env)
+    assert (s.ai_items_model, s.items_model_source) == ("claude-haiku-5-5", "app-same")   # follows AI_MODEL
+    save_value(db, STORED_MODEL, "claude-opus-5-5")
+    db.commit()
+    assert current(db, env).ai_items_model == "claude-opus-5-5"
+    save_value(db, STORED_ITEMS_MODEL, None)
+    db.commit()
+    assert current(db, {"AI_ITEMS_MODEL": "same"}).items_model_source == "env-same"
 
 
 def test_saving_a_key_needs_a_valid_encryption_secret():

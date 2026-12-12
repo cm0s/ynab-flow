@@ -1,21 +1,23 @@
 """AI categories for receipt items, only on request (spending analysis).
 
-One request per receipt: its merchant, date, uncategorized items and, when
-linked, the bank text. The household's categories and rules are the same
-cached prefix as row categorization. Receipt text is untrusted data; the
-answer is validated here and only fills items that have no user, split or row
-category. A category the plan does not have leaves the item uncategorized,
-with the reason kept on the item.
+One request per receipt: its merchant, date, uncategorized items (plus, when
+asked for one receipt, its AI-categorized items) and, when linked, the bank
+text. The household's categories and rules are the same cached prefix as row
+categorization. Receipt text is untrusted data; the answer is validated here
+and never writes items that have a user, split or trusted row category. A
+category the plan does not have leaves the item uncategorized, with the
+reason kept on the item. Requests go through an ``ItemCategorizer`` (Claude
+today), so another categorizer can answer the same ``ItemRequest``.
 """
 
 import json
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional
 
 from pydantic import BaseModel, Field
 
 from src.ai.categorize import CategorizationContext
-from src.ai.client import AIClient, text_block
+from src.ai.client import AIClient, model_for, text_block
 from src.models import Receipt
 from src.receipts.items import linked_rows
 
@@ -42,15 +44,28 @@ class ItemCategoriesOut(BaseModel):
 
 @dataclass
 class ItemRequest:
-    """Built on the request thread (it reads the database); sent from a worker thread."""
+    """What one receipt asks a categorizer: built on the request thread (it reads the database), sent from a worker.
+
+    ``data`` holds the merchant, date, currency and the items to categorize (with their ``index``); ``bank`` the
+    linked rows' bank text. Nothing provider-specific, so another categorizer can take the same request.
+    """
     receipt_id: str
     indexes: List[int]
-    content: List[dict] = field(default_factory=list)
+    data: dict = field(default_factory=dict)
+    bank: List[str] = field(default_factory=list)
 
 
-def prepare(receipt: Receipt, resolved: List[dict]) -> Optional[ItemRequest]:
-    """A request for the receipt's uncategorized items, or None when there are none."""
-    todo = [i for i in resolved if i["category_source"] == "uncategorized" and not i.get("note")]
+#: A categorizer answers one request: each requested index -> an allowed category ID, or None (not in the budget).
+ItemCategorizer = Callable[[ItemRequest], Dict[int, Optional[str]]]
+
+SENT_SOURCES = ("uncategorized",)
+SENT_SOURCES_WITH_AI = ("uncategorized", "ai")
+
+
+def prepare(receipt: Receipt, resolved: List[dict], include_ai: bool = False) -> Optional[ItemRequest]:
+    """A request for the receipt's uncategorized items (and, with ``include_ai``, its AI ones), or None when none."""
+    sources = SENT_SOURCES_WITH_AI if include_ai else SENT_SOURCES
+    todo = [i for i in resolved if i["category_source"] in sources and not i.get("note")]
     if not todo:
         return None
     data = {"merchant": receipt.merchant, "date": receipt.purchase_date or receipt.message_date,
@@ -58,12 +73,7 @@ def prepare(receipt: Receipt, resolved: List[dict]) -> Optional[ItemRequest]:
             "items": [{"index": i["index"], "description": i.get("description"),
                        "amount_milliunits": i.get("amount_milliunits")} for i in todo]}
     bank = [r.original_memo for r in linked_rows(receipt) if r.original_memo]
-    blocks = ["Assign a category to each of these receipt items.",
-              f"<receipt>\n{json.dumps(data, ensure_ascii=False)}\n</receipt>"]
-    if bank:
-        blocks.append(f"<bank>\n{json.dumps(bank, ensure_ascii=False)}\n</bank>")
-    return ItemRequest(receipt_id=receipt.id, indexes=[i["index"] for i in todo],
-                       content=[text_block("\n\n".join(blocks))])
+    return ItemRequest(receipt_id=receipt.id, indexes=[i["index"] for i in todo], data=data, bank=bank)
 
 
 def system(ctx: CategorizationContext) -> List[dict]:
@@ -71,10 +81,18 @@ def system(ctx: CategorizationContext) -> List[dict]:
     return [text_block(SYSTEM_PROMPT), ctx.system[-1]]
 
 
+def _content(item_request: ItemRequest) -> List[dict]:
+    blocks = ["Assign a category to each of these receipt items.",
+              f"<receipt>\n{json.dumps(item_request.data, ensure_ascii=False)}\n</receipt>"]
+    if item_request.bank:
+        blocks.append(f"<bank>\n{json.dumps(item_request.bank, ensure_ascii=False)}\n</bank>")
+    return [text_block("\n\n".join(blocks))]
+
+
 def request(ai: AIClient, ctx: CategorizationContext, item_request: ItemRequest) -> Dict[int, Optional[str]]:
-    """The network call; safe on a worker thread. Maps each requested index to a valid ID or None (not in budget)."""
-    out = ai.call("categorize_items", ai.settings.ai_model, system(ctx), item_request.content, ItemCategoriesOut,
-                  effort="low")
+    """The Claude categorizer's network call; safe on a worker thread. Maps each requested index to a valid ID or None."""
+    out = ai.call("categorize_items", model_for(ai.settings, "categorize_items"), system(ctx), _content(item_request),
+                  ItemCategoriesOut, effort="low")
     answers: Dict[int, Optional[str]] = {}
     for item in out.items:
         if item.index in item_request.indexes:
@@ -82,12 +100,22 @@ def request(ai: AIClient, ctx: CategorizationContext, item_request: ItemRequest)
     return answers
 
 
-def store(receipt: Receipt, answers: Dict[int, Optional[str]]) -> int:
-    """Write the AI categories onto items that are still uncategorized; returns how many were filled."""
+def claude_categorizer(ai: AIClient, ctx: CategorizationContext) -> ItemCategorizer:
+    """The only categorizer today; a local classifier or another provider would return the same callable shape."""
+    return lambda item_request: request(ai, ctx, item_request)
+
+
+def store(receipt: Receipt, answers: Dict[int, Optional[str]], protected: Iterable[int] = ()) -> int:
+    """Write the AI categories onto the requested items; returns how many were filled.
+
+    Never writes a user's item, nor one in ``protected`` (items now covered by a split line or a trusted row,
+    e.g. a row accepted while the request ran).
+    """
     items = json.loads(receipt.items_json or "[]")
+    protected = set(protected)
     filled = 0
     for index, category_id in answers.items():
-        if not 0 <= index < len(items) or items[index].get("category_source") == "user":
+        if not 0 <= index < len(items) or index in protected or items[index].get("category_source") == "user":
             continue
         if category_id is None:
             items[index]["category_note"] = NOT_IN_BUDGET
@@ -97,3 +125,8 @@ def store(receipt: Receipt, answers: Dict[int, Optional[str]]) -> int:
         filled += 1
     receipt.items_json = json.dumps(items, ensure_ascii=False)
     return filled
+
+
+def protected_indexes(resolved: List[dict]) -> List[int]:
+    """Items whose category now comes from a split line or a trusted row: the AI must not write them."""
+    return [i["index"] for i in resolved if i["category_source"] in ("split", "row")]

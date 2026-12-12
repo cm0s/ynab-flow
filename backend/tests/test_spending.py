@@ -86,6 +86,22 @@ def test_unknown_category_from_the_ai_stays_uncategorized(plan):
     assert item["category_source"] == "uncategorized" and "not in this budget" in item["category_note"]
 
 
+
+def test_item_categorization_runs_on_its_own_model(plan):
+    env = plan
+    env.monkeypatch.setenv("AI_MODEL", "claude-haiku-5-5")          # suggestions model
+    receipt = add_receipt(env, items_json=items(("Tent", 100000)))
+    body = {"receipt_ids": [receipt.id], "plan_id": "plan-1"}
+    estimate = env.client.post("/receipts/categorize-items", json={**body, "estimate_only": True}).json()
+    assert estimate["model"] == "claude-sonnet-5-5"                   # the item model's default, not Haiku
+    transport = with_ai(env.monkeypatch, answer_with(lambda d: "c1"))
+    env.client.post("/receipts/categorize-items", json=body)
+    assert [r["model"] for r, _ in transport.requests] == ["claude-sonnet-5-5"]
+    assert env.db.query(AIUsage).filter_by(purpose="categorize_items").one().model == "claude-sonnet-5-5"
+    env.monkeypatch.setenv("AI_ITEMS_MODEL", "same")
+    again = env.client.post("/receipts/categorize-items", json={**body, "estimate_only": True}).json()
+    assert again["model"] == "claude-haiku-5-5"
+
 # --- counting and scaling ---
 
 def test_scale_is_exact_with_discounts():
@@ -177,3 +193,22 @@ def test_items_without_prices_share_the_amount_and_keep_their_category(plan):
         {"description": "Entry", "quantity": 2, "amount_milliunits": 0, "category_id": "c2", "category_source": "ai"}]))
     lines = lines_of(spending(env), receipt.id)
     assert [(l["description"], l["amount_milliunits"], l["category_name"]) for l in lines] == [("Entry", 51000, "Household")]
+
+
+def test_unreviewed_row_prediction_leaves_items_uncategorized_until_accepted(plan):
+    from src.models import ImportRow
+    env = plan
+    receipt = add_receipt(env, merchant="Migros", total_milliunits=84900, purchase_date="2026-10-03",
+                          items_json=items(("Bio Milch", 62400), ("Javel", 22500)))
+    row_id = link(env, receipt, "05.10.2026", "Migros", "84.90")
+    r = env.db.get(ImportRow, row_id)
+    r.category_id = r.edited_category_id = "c2"          # an unreviewed prediction, as the pipeline leaves it
+    r.category = r.edited_category = "Household"
+    r.status = "pending"
+    env.db.commit()
+    report = spending(env, group="category")
+    assert receipt.id in report["uncategorized_receipt_ids"] and report["uncategorized_share"] == 1.0
+    env.client.patch("/import-rows", json={"updates": [{"id": row_id, "status": "accepted"}]})
+    report = spending(env, group="category")
+    assert receipt.id not in report["uncategorized_receipt_ids"] and report["uncategorized_share"] == 0.0
+    assert {l["receipt_id"] for g in report["groups"] if g["label"] == "Household" for l in g["lines"]} == {receipt.id}

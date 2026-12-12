@@ -159,8 +159,11 @@ unpushed rows of the active import (transfers and repayments excluded, within
 `POST /import-rows/{row_id}/receipts` with `{"receipt_id": "…", "action": "link" | "unlink" | "reject"}`
 returns the row; rows carry their receipt evidence in `receipts`. Each primary receipt view carries
 `split_suggestion` (lines with `amount_milliunits`, `category_id`, `memo`,
-`origin: "receipt"`) and `category_suggestion` (`{category_id, category_name}`
-when all items share one chosen category, else `null`).
+`origin: "receipt"`), `category_suggestion` (`{category_id, category_name}`
+when all items share one chosen category, else `null`) and
+`can_categorize_items` (AI is on and an item is uncategorized or was
+categorized by AI: the popover then offers "Categorize with AI"). The receipt
+detail carries the same `can_categorize_items`.
 
 ## Reviewing and correcting receipts
 
@@ -283,8 +286,12 @@ Each item takes the first category available:
 1. **your choice** (pick it on the item; nothing later changes it)
 2. **split line**: the linked row's split line for that item (same
    description, or one line per item in the same order and amounts)
-3. **row**: the linked row's single category (the category it was pushed
-   with, else the edited or suggested one)
+3. **row**: the linked row's single category, only when you stand behind
+   it: the row is already in YNAB (the category it was pushed with), you set
+   or changed its category, or the row is accepted (by you, or auto-approved
+   at confidence ≥ 0.95). An unreviewed prediction on a pending or ignored row
+   is not used, so those items stay uncategorized, in reports too, until you
+   approve the row or categorize the items
 4. **AI**: only after *Categorize items*
 5. otherwise *Uncategorized*
 
@@ -299,9 +306,23 @@ in view:
   text are not sent.
 - **Checks:** answers are checked against the budget's live categories; an
   unknown category leaves the item uncategorized with the reason. Items with
-  your, a split or a row category are never sent or changed.
-- **Cost:** requests are recorded as `categorize_items` and count against
-  `AI_MONTHLY_BUDGET_USD`.
+  your, a split or a trusted row category are never sent or changed.
+- **Cost:** requests are recorded as `categorize_items`, run on the "Item
+  categories" model, and count against `AI_MONTHLY_BUDGET_USD`.
+
+**Categorize with AI** does the same for one receipt, where the items are in
+view:
+- **Where:** in the receipt details (Items header), and in the 🧾 popover of
+  a transaction for its linked receipt. It is offered only when AI is on and
+  an item is uncategorized or was categorized by AI.
+- **What:** one request with the uncategorized items and, unlike the bulk
+  action, the AI-categorized ones too, so asking again can improve them. Your
+  choices, split lines and trusted row categories stay as they are.
+- **Before:** the estimated cost and the budget left are shown first.
+- **After:** the details refresh; from a transaction, the popover refreshes
+  too, so "Use receipt category" or "Use receipt split" can take the new
+  item categories at once. The transaction's own category and status do not
+  change until you apply one.
 
 ### What is counted
 
@@ -331,6 +352,7 @@ in view:
 | `GET` | `/spending` | `plan_id`, `from`, `to`, `group` (`category` \| `merchant` \| `item`), `q` → `{currency, months, total_milliunits, uncategorized_milliunits, uncategorized_share, receipts_counted, uncounted, uncategorized_receipt_ids, groups}`; each group has `label`, `total_milliunits`, `months` and its `lines` |
 | `PUT` | `/receipts/{id}/items/{index}/category` | `{"category_id": "c2"}`, or `null` to clear your choice → receipt detail |
 | `POST` | `/receipts/categorize-items` | `{"receipt_ids": [...], "plan_id": "…", "estimate_only": true}` → estimate; without `estimate_only` → `{receipts, items_filled, failed, budget_reached, errors}` |
+| `POST` | `/receipts/{id}/categorize-items` | `{"plan_id": "…", "estimate_only": true}` → estimate (`requests` 0 or 1, `model`); without `estimate_only` → receipt detail plus `items_filled`; with `"row_id"` also `row`, that transaction refreshed (its plan is used when `plan_id` is absent); `409` AI off or budget reached, `502` AI failed, `422` nothing to categorize |
 
 ## AI suggestions (Claude)
 
@@ -342,6 +364,7 @@ AI is **off** until an API key is entered in Settings → AI suggestions or
 | `ANTHROPIC_API_KEY` | – | Turns AI on (a key saved in the app wins) |
 | `AI_MODEL` | `claude-sonnet-5-5` | Model for categorization (a model chosen in the app wins) |
 | `AI_EXTRACTION_MODEL` | `AI_MODEL` | Model for reading receipts (a model chosen in the app wins) |
+| `AI_ITEMS_MODEL` | `claude-sonnet-5-5` | Model for categorizing receipt items; `same` uses `AI_MODEL` (a model chosen in the app wins) |
 | `AI_MONTHLY_BUDGET_USD` | `10` | Hard monthly cap |
 | `AI_MAX_CONCURRENCY` | `4` | Parallel requests during "Ask AI" and bulk receipt reading |
 | `SETTINGS_ENCRYPTION_KEY` | – | Encrypts a key saved in the app; needed to save one |
@@ -359,10 +382,14 @@ the models without a restart; they apply to the next request.
   back to `ANTHROPIC_API_KEY`. If the encryption secret changes, the saved key
   is ignored and Settings asks for it again.
 - **Models:** pick a known model (with its price and the estimated cost per
-  receipt reading and per suggestion) or enter a model ID; an unknown ID is
-  checked with Anthropic when a key is set. Receipt reading follows the
-  suggestions model unless it has its own. A value removed in the app falls
-  back to `backend/.env`, then to the default.
+  receipt reading, per suggestion and per receipt's item categories) or enter
+  a model ID; an unknown ID is checked with Anthropic when a key is set.
+  Receipt reading follows the suggestions model unless it has its own. Item
+  categories ("Item categories" picker) use Claude Sonnet 5.5 by default,
+  since choosing a household category from a product name is a judgment call
+  and costs only about half a cent per receipt; "Same as suggestions" is also
+  available. A value removed in the app falls back to `backend/.env`, then to
+  the default.
 
 ### What it does
 

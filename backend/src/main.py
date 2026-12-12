@@ -424,6 +424,14 @@ PREDICTION_FIELDS = (
 def _batch_rows_to_dicts(rows: list) -> list:
     """Convert ImportRow list to API response dicts (rows already in YNAB are excluded)."""
     directories: dict = {}
+    ai_state: dict = {}
+
+    def ai_on(r: ImportRow) -> bool:
+        """Whether AI requests can run (key set, or a transport injected in tests); looked up once per call."""
+        if "on" not in ai_state:
+            db = object_session(r)
+            ai_state["on"] = app.state.ai_transport is not None or (db is not None and _ai_on(db))
+        return ai_state["on"]
 
     def directory(r: ImportRow) -> Optional[CategoryDirectory]:
         db, plan_id = object_session(r), (r.batch.plan_id if r.batch else None)
@@ -481,7 +489,7 @@ def _batch_rows_to_dicts(rows: list) -> list:
             "edited_memo": r.edited_memo,
             "flag_color": r.flag_color,
             "splits": split_views(r),
-            "receipts": receipt_views(r, directory(r)) if r.receipt_matches else [],
+            "receipts": receipt_views(r, directory(r), ai_on(r)) if r.receipt_matches else [],
             "ai": _ai_view(r),
             "alternatives": row_alternatives(r),
         }
@@ -1032,6 +1040,7 @@ class AIKeyRequest(BaseModel):
 class AIModelsRequest(BaseModel):
     ai_model: Optional[str] = None             # null or empty: backend/.env or the default applies
     ai_extraction_model: Optional[str] = None  # null or empty: backend/.env, else same as suggestions
+    ai_items_model: Optional[str] = None       # null or empty: backend/.env, else Sonnet 5.5; "same": suggestions
 
 
 def _model_label(model_id: str) -> str:
@@ -1044,16 +1053,19 @@ def _ai_settings_view(db: Session) -> dict:
     from src.ai.client import PRICES_PER_MTOK, average_usage, cost_usd, price_known, usage_summary
     s = settings.current(db)
     env_only = settings.load_settings()
-    usage = {purpose: average_usage(db, purpose) for purpose in ("extract", "categorize")}
+    usage = {purpose: average_usage(db, purpose) for purpose in ("extract", "categorize", "categorize_items")}
     key = s.anthropic_api_key
     return {
         "key": {"set": bool(key), "last4": key[-4:] if key else "", "source": s.key_source, "state": s.key_state},
         "ai_model": s.ai_model, "model_source": s.model_source,
         "ai_extraction_model": s.ai_extraction_model, "extraction_model_source": s.extraction_model_source,
-        "price_known": {"ai_model": price_known(s.ai_model), "ai_extraction_model": price_known(s.ai_extraction_model)},
+        "ai_items_model": s.ai_items_model, "items_model_source": s.items_model_source,
+        "price_known": {"ai_model": price_known(s.ai_model), "ai_extraction_model": price_known(s.ai_extraction_model),
+                        "ai_items_model": price_known(s.ai_items_model)},
         "fallback": {   # what applies when the app value is removed
             "ai_model": env_only.ai_model, "ai_model_source": env_only.model_source,
             "ai_extraction_model": env_only.ai_extraction_model if env_only.extraction_model_source == "env" else None,
+            "ai_items_model": env_only.ai_items_model, "ai_items_model_source": env_only.items_model_source,
         },
         "known_models": [{
             "id": model_id, "label": _model_label(model_id),
@@ -1110,12 +1122,15 @@ def remove_ai_key(db: Session = Depends(get_db), _user: str = Depends(verify_tok
 
 @app.put("/settings/ai/models")
 def save_ai_models(req: AIModelsRequest, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
-    """Store the suggestions and receipt-reading models; entered IDs are checked with Anthropic when a key is set."""
+    """Store the suggestions, receipt-reading and item models; entered IDs are checked with Anthropic when a key is set."""
     from src.ai.client import price_known
     s = settings.current(db)
     values = {settings.STORED_MODEL: (req.ai_model or "").strip(),
-              settings.STORED_EXTRACTION_MODEL: (req.ai_extraction_model or "").strip()}
-    for value in values.values():
+              settings.STORED_EXTRACTION_MODEL: (req.ai_extraction_model or "").strip(),
+              settings.STORED_ITEMS_MODEL: (req.ai_items_model or "").strip()}
+    for key, value in values.items():
+        if key == settings.STORED_ITEMS_MODEL and value == settings.SAME_AS_SUGGESTIONS:
+            continue
         if value and not MODEL_ID.fullmatch(value):
             raise HTTPException(status_code=422, detail="Enter a model ID such as claude-sonnet-5-5.")
         if value and not price_known(value) and s.anthropic_api_key:
@@ -1167,9 +1182,18 @@ def _plan_directory(db: Session, plan_id: Optional[str]) -> CategoryDirectory:
     return CategoryDirectory(db, plan.id if plan else "")
 
 
+def _ai_on(db: Session) -> bool:
+    """Whether AI requests can run: a usable key, or a transport injected by tests or the local fake stack."""
+    return app.state.ai_transport is not None or settings.ai_feature(settings.current(db))["enabled"]
+
+
 def _receipt_detail(db: Session, receipt, plan_id: Optional[str]) -> dict:
     from src.receipts.browse import detail
-    return detail(db, receipt, _plan_directory(db, plan_id))
+    from src.receipts.matching import can_categorize_items
+    directory = _plan_directory(db, plan_id)
+    out = detail(db, receipt, directory)
+    out["can_categorize_items"] = _ai_on(db) and can_categorize_items(receipt, directory)
+    return out
 
 
 @app.get("/receipts")
@@ -1446,9 +1470,11 @@ def categorize_receipt_items(req: CategorizeItemsRequest, db: Session = Depends(
     plan = db.get(Plan, req.plan_id) if req.plan_id else db.query(Plan).order_by(Plan.id).first()
     ctx = CategorizationContext(db, plan.id)
 
+    categorize = ci.claude_categorizer(ai, ctx)
+
     def work(item_request):
         try:
-            return ci.request(ai, ctx, item_request), None
+            return categorize(item_request), None
         except AIError as error:
             return None, error
 
@@ -1462,10 +1488,58 @@ def categorize_receipt_items(req: CategorizeItemsRequest, db: Session = Depends(
             if str(error) not in counts["errors"]:
                 counts["errors"].append(str(error))
             continue
-        counts["items_filled"] += ci.store(receipt, answers)
+        counts["items_filled"] += ci.store(receipt, answers, ci.protected_indexes(resolve(receipt, directory)))
     ai.flush_usage(db)
     db.commit()
     return counts
+
+
+class CategorizeReceiptRequest(BaseModel):
+    plan_id: Optional[str] = None
+    estimate_only: bool = False
+    row_id: Optional[str] = None      # a transaction showing this receipt: its refreshed view is returned as "row"
+
+@app.post("/receipts/{receipt_id}/categorize-items")
+def categorize_one_receipt(receipt_id: str, req: CategorizeReceiptRequest, db: Session = Depends(get_db),
+                           _user: str = Depends(verify_token)):
+    """AI categories for one receipt's uncategorized and AI-categorized items (estimate first with estimate_only).
+
+    User choices, split lines and trusted row categories are never changed; a failure leaves the items unchanged.
+    """
+    from src.ai import categorize_items as ci
+    from src.ai.categorize import CategorizationContext
+    from src.ai.client import AIError, BudgetExceeded
+    from src.receipts.items import resolve
+    receipt = _receipt(db, receipt_id)
+    row = _owned_row(db, req.row_id) if req.row_id else None
+    if row is not None and not req.plan_id and row.batch is not None:
+        req.plan_id = row.batch.plan_id                # the transaction's own budget
+    directory = _plan_directory(db, req.plan_id)
+    prepared = ci.prepare(receipt, resolve(receipt, directory), include_ai=True)
+    if req.estimate_only:
+        return _ai_estimate(db, "categorize_items", 1 if prepared else 0)
+    if prepared is None:
+        raise HTTPException(status_code=422, detail="Every item already has your, a split or the transaction's category.")
+    s = settings.current(db)
+    ai = _ai_client(db, s)
+    if ai is None:
+        raise HTTPException(status_code=409, detail=settings.ai_feature(s)["reason"])
+    plan = db.get(Plan, req.plan_id) if req.plan_id else db.query(Plan).order_by(Plan.id).first()
+    try:
+        answers = ci.claude_categorizer(ai, CategorizationContext(db, plan.id))(prepared)
+    except AIError as error:
+        ai.flush_usage(db)                             # usage is recorded; the items are unchanged
+        db.commit()
+        raise HTTPException(status_code=409 if isinstance(error, BudgetExceeded) else 502, detail=str(error)) from error
+    filled = ci.store(receipt, answers, ci.protected_indexes(resolve(receipt, directory)))
+    ai.flush_usage(db)
+    db.commit()
+    db.refresh(receipt)
+    out = {**_receipt_detail(db, receipt, req.plan_id), "items_filled": filled}
+    if row is not None:
+        db.refresh(row)
+        out["row"] = _row_view(row)
+    return out
 
 
 class ItemCategory(BaseModel):
