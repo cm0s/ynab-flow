@@ -133,6 +133,8 @@ export interface ReceiptView {
   split_suggestion: SplitLineData[];
   /** Set when every receipt item has the same category chosen by the user or the AI: use it instead of a split. */
   category_suggestion: CategorySuggestion | null;
+  /** AI is on and an item of this (primary) receipt is uncategorized or was categorized by the AI. */
+  can_categorize_items: boolean;
 }
 
 export interface CategorySuggestion { category_id: string; category_name: string }
@@ -544,7 +546,7 @@ export interface KnownModel {
   id: string;
   label: string;
   price_per_mtok: { input: number; output: number };
-  estimate_usd: { extract: number; categorize: number };
+  estimate_usd: { extract: number; categorize: number; categorize_items: number };
 }
 export interface AISettingsView {
   key: { set: boolean; last4: string; source: 'app' | 'env' | ''; state: '' | 'unreadable' };
@@ -552,8 +554,13 @@ export interface AISettingsView {
   model_source: 'app' | 'env' | 'default';
   ai_extraction_model: string;
   extraction_model_source: 'app' | 'env' | 'same';
-  price_known: { ai_model: boolean; ai_extraction_model: boolean };
-  fallback: { ai_model: string; ai_model_source: 'env' | 'default'; ai_extraction_model: string | null };
+  ai_items_model: string;
+  items_model_source: 'app' | 'env' | 'default' | 'app-same' | 'env-same';
+  price_known: { ai_model: boolean; ai_extraction_model: boolean; ai_items_model: boolean };
+  fallback: {
+    ai_model: string; ai_model_source: 'env' | 'default'; ai_extraction_model: string | null;
+    ai_items_model: string; ai_items_model_source: 'env' | 'default' | 'env-same';
+  };
   known_models: KnownModel[];
   encryption: { available: boolean; reason: string };
   usage: Omit<AIUsageSummary, 'feature'>;
@@ -564,9 +571,11 @@ export const fetchAISettings = () => request<AISettingsView>('/settings/ai');
 export const saveAIKey = (apiKey: string) =>
   request<AISettingsView>('/settings/ai/key', { method: 'PUT', body: JSON.stringify({ api_key: apiKey }) });
 export const removeAIKey = () => request<AISettingsView>('/settings/ai/key', { method: 'DELETE' });
-export const saveAIModels = (aiModel: string | null, aiExtractionModel: string | null) =>
+/** Saves all three models at once: null falls back to backend/.env or the default; "same" (items) follows suggestions. */
+export const saveAIModels = (aiModel: string | null, aiExtractionModel: string | null, aiItemsModel: string | null) =>
   request<AISettingsView>('/settings/ai/models', {
-    method: 'PUT', body: JSON.stringify({ ai_model: aiModel, ai_extraction_model: aiExtractionModel }),
+    method: 'PUT',
+    body: JSON.stringify({ ai_model: aiModel, ai_extraction_model: aiExtractionModel, ai_items_model: aiItemsModel }),
   });
 
 export interface AISuggestResult extends ActiveBatchResponse {
@@ -650,6 +659,8 @@ export interface ReceiptDetail extends ReceiptSummary {
   text_excerpt: string;
   matches: ReceiptMatchView[];
   note?: string;
+  /** AI is on and an item is uncategorized or was categorized by the AI. */
+  can_categorize_items: boolean;
 }
 export interface ReceiptPage { total: number; page: number; page_size: number; receipts: ReceiptSummary[] }
 export interface ReceiptFilters {
@@ -681,6 +692,17 @@ export const classifyReceipt = (id: string, as: 'receipt' | 'not_receipt', planI
   });
 export const estimateReread = (id: string) =>
   request<AIEstimate>(`/receipts/${id}/reread`, { method: 'POST', body: JSON.stringify({ estimate_only: true }) });
+/* AI item categories for one receipt (uncategorized and AI items; never yours, a split's or an approved row's) */
+export const estimateCategorizeReceipt = (id: string, planId?: string) =>
+  request<AIEstimate>(`/receipts/${id}/categorize-items`, {
+    method: 'POST', body: JSON.stringify({ plan_id: planId ?? null, estimate_only: true }),
+  });
+/** With rowId, the transaction showing this receipt comes back refreshed as `row`. */
+export const categorizeReceipt = (id: string, planId?: string, rowId?: string) =>
+  request<ReceiptDetail & { items_filled: number; row?: ImportRowData }>(`/receipts/${id}/categorize-items`, {
+    method: 'POST', body: JSON.stringify({ plan_id: planId ?? null, row_id: rowId ?? null }),
+    signal: AbortSignal.timeout(2 * 60_000),
+  });
 export const rereadReceipt = (id: string, planId?: string) =>
   request<ReceiptDetail>(`/receipts/${id}/reread${query({ plan_id: planId })}`, {
     method: 'POST', body: JSON.stringify({}), signal: AbortSignal.timeout(5 * 60_000),

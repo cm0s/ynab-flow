@@ -129,3 +129,27 @@ def test_reread_estimate_follows_the_receipt_reading_model(env, checker):
     estimate = env.client.post(f"/receipts/{receipt.id}/reread", json={"estimate_only": True}).json()
     assert estimate["model"] == "claude-haiku-5-5" and estimate["estimate_usd"] == pytest.approx(0.0006)
     assert estimate["price_known"] is True
+
+
+def test_item_model_is_saved_checked_and_can_follow_suggestions(env, checker, monkeypatch):
+    env.client.put("/settings/ai/key", json={"api_key": KEY})
+    checker.calls.clear()
+    body = env.client.get("/settings/ai").json()
+    assert (body["ai_items_model"], body["items_model_source"]) == ("claude-sonnet-5-5", "default")
+    assert body["price_known"]["ai_items_model"] is True
+    assert "categorize_items" in body["known_models"][0]["estimate_usd"]
+    body = env.client.put("/settings/ai/models", json={"ai_model": "claude-haiku-5-5",
+                                                       "ai_items_model": "claude-opus-5-5"}).json()
+    assert (body["ai_items_model"], body["items_model_source"]) == ("claude-opus-5-5", "app")
+    assert body["ai_model"] == "claude-haiku-5-5" and checker.calls == []
+    body = env.client.put("/settings/ai/models", json={"ai_model": "claude-haiku-5-5", "ai_items_model": "same"}).json()
+    assert (body["ai_items_model"], body["items_model_source"]) == ("claude-haiku-5-5", "app-same")
+    assert checker.calls == []                                        # "same" is not a model ID to check
+    checker.outcome = AIMisconfigured("Anthropic does not know the model 'claude-nope-1'.")
+    response = env.client.put("/settings/ai/models", json={"ai_items_model": "claude-nope-1"})
+    assert response.status_code == 422 and settings.current(env.db).ai_items_model == "claude-haiku-5-5"
+    checker.outcome = None
+    monkeypatch.setenv("AI_ITEMS_MODEL", "claude-opus-5-5")
+    body = env.client.put("/settings/ai/models", json={"ai_model": "claude-haiku-5-5", "ai_items_model": None}).json()
+    assert (body["ai_items_model"], body["items_model_source"]) == ("claude-opus-5-5", "env")
+    assert body["fallback"]["ai_items_model"] == "claude-opus-5-5"

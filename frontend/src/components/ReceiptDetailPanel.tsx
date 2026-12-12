@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { X, Pencil, RotateCcw, Sparkles, Search, Link2, Unlink, Ban, CheckCircle, EyeOff, Eye, Plus, Trash2, Loader2 } from 'lucide-react';
 import {
   fetchReceipt, correctReceipt, classifyReceipt, estimateReread, rereadReceipt, receiptCandidates, linkReceiptRow,
-  setItemCategory,
+  setItemCategory, estimateCategorizeReceipt, categorizeReceipt,
 } from '../api/client';
 import type { AIEstimate, CategoryGroup, ReceiptDetail, ReceiptMatchView } from '../api/client';
 import { formatMilliunits, parseMilliunits } from '../lib/splits';
@@ -81,6 +81,7 @@ export default function ReceiptDetailPanel({ receiptId, planId, categoryGroups, 
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
   const [estimate, setEstimate] = useState<AIEstimate | null>(null);
+  const [itemsEstimate, setItemsEstimate] = useState<AIEstimate | null>(null);
   const [candidates, setCandidates] = useState<ReceiptMatchView[] | null>(null);
 
   const r = detail.data;
@@ -128,6 +129,11 @@ export default function ReceiptDetailPanel({ receiptId, planId, categoryGroups, 
     setEstimate(null);
     return rereadReceipt(receiptId, planId);
   }, 'Read again with AI.');
+  const askItemsEstimate = () => run(async () => { setItemsEstimate(await estimateCategorizeReceipt(receiptId, planId)); });
+  const categorizeItems = () => run(async () => {
+    setItemsEstimate(null);
+    return categorizeReceipt(receiptId, planId);
+  }, 'Item categories from AI. Your own choices are unchanged.');
   const findRows = () => run(async () => { setCandidates((await receiptCandidates(receiptId, planId)).candidates); });
   const link = (rowId: string, action: 'link' | 'unlink' | 'reject') => run(async () => {
     const updated = await linkReceiptRow(receiptId, rowId, action, planId);
@@ -214,7 +220,30 @@ export default function ReceiptDetailPanel({ receiptId, planId, categoryGroups, 
           {/* Items */}
           {!draft && r.items.length > 0 && (
             <div>
-              <div style={{ color: 'var(--text-muted)', marginBottom: 4 }}>Items</div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                <span style={{ color: 'var(--text-muted)' }}>Items</span>
+                {r.can_categorize_items && (
+                  <button className="btn btn-ghost" style={small} disabled={busy} onClick={askItemsEstimate}
+                    title="Ask AI for the categories of items that are uncategorized or were categorized by AI">
+                    <Sparkles size={12} /> Categorize with AI
+                  </button>
+                )}
+              </div>
+              {itemsEstimate && (
+                <div style={{ background: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)', padding: 8, marginBottom: 6 }}>
+                  {itemsEstimate.requests === 0 ? 'Every item already has your, a split or the transaction\'s category.' : <>
+                    One AI request{itemsEstimate.model ? ` with ${itemsEstimate.model}` : ''}, about
+                    ${itemsEstimate.estimate_usd.toFixed(3)} (${itemsEstimate.remaining_usd.toFixed(2)} of
+                    ${itemsEstimate.budget_usd.toFixed(2)} left this month). Your own item categories stay as they are.
+                  </>}
+                  <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                    {itemsEstimate.requests > 0 && (
+                      <button className="btn btn-primary" style={small} disabled={busy} onClick={categorizeItems}>Categorize</button>
+                    )}
+                    <button className="btn btn-ghost" style={small} onClick={() => setItemsEstimate(null)}>Cancel</button>
+                  </div>
+                </div>
+              )}
               <table className="results-table">
                 <colgroup><col /><col style={{ width: 80 }} /><col style={{ width: 190 }} /></colgroup>
                 <tbody>

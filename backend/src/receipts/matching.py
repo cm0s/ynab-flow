@@ -21,7 +21,7 @@ from src.categories import CategoryDirectory
 from src.models import ImportBatch, ImportRow, Receipt, ReceiptMatch
 from src.money import MoneyError, to_milliunits
 from src.reconciliation import COMPLETED
-from src.receipts.items import chosen_category
+from src.receipts.items import chosen_category, resolve as resolve_items
 from src.receipts.review import items as receipt_items
 
 W_AMOUNT, W_DATE, W_MERCHANT, W_CARD = 0.45, 0.25, 0.25, 0.05
@@ -329,11 +329,18 @@ def suggestions(receipt: Receipt, row: ImportRow,
     return (lines if len(lines) >= 2 else []), None
 
 
-def receipt_views(row: ImportRow, directory: Optional[CategoryDirectory] = None) -> List[dict]:
+def can_categorize_items(receipt: Receipt, directory: CategoryDirectory) -> bool:
+    """Whether "Categorize with AI" has work: an item that is uncategorized or was categorized by the AI."""
+    return any(i["category_source"] in ("uncategorized", "ai") and not i.get("note")
+               for i in resolve_items(receipt, directory))
+
+
+def receipt_views(row: ImportRow, directory: Optional[CategoryDirectory] = None, ai_on: bool = False) -> List[dict]:
     """Receipt evidence for the review table (rejected pairs are hidden).
 
     With the plan's category directory, primary receipts also suggest item
-    categories for the split, or one ``category_suggestion`` for the row.
+    categories for the split, or one ``category_suggestion`` for the row, and
+    say whether AI could categorize their items (``can_categorize_items``).
     """
     views = []
     for m in sorted(row.receipt_matches, key=lambda m: (m.state != "linked", -m.score)):
@@ -348,5 +355,7 @@ def receipt_views(row: ImportRow, directory: Optional[CategoryDirectory] = None)
             "currency": r.currency, "status": r.status, "items": _items(r),
             "mailboxes": sorted({s.mailbox for s in r.sources}),
             "split_suggestion": lines, "category_suggestion": category,
+            "can_categorize_items": bool(ai_on and directory is not None and m.role == "primary"
+                                         and can_categorize_items(r, directory)),
         })
     return views

@@ -1,8 +1,8 @@
 import { useCallback, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Receipt, Link2, Unlink, X, ExternalLink, Tag } from 'lucide-react';
-import type { CategorySuggestion, ImportRowData, ReceiptView } from '../api/client';
-import { decideReceipt } from '../api/client';
+import { Receipt, Link2, Unlink, X, ExternalLink, Tag, Sparkles } from 'lucide-react';
+import type { AIEstimate, CategorySuggestion, ImportRowData, ReceiptView } from '../api/client';
+import { categorizeReceipt, decideReceipt, estimateCategorizeReceipt } from '../api/client';
 import { formatMilliunits } from '../lib/splits';
 
 const SIGNAL_LABELS: Record<string, string> = {
@@ -30,6 +30,7 @@ export default function ReceiptBadge({ row, onRowReplaced, onOpenReceipt, onUseC
   const [pos, setPos] = useState({ top: 0, left: 0 });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [itemsEstimate, setItemsEstimate] = useState<{ receiptId: string; estimate: AIEstimate } | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
 
   const toggle = useCallback(() => {
@@ -54,6 +55,27 @@ export default function ReceiptBadge({ row, onRowReplaced, onOpenReceipt, onUseC
       setBusy(false);
     }
   };
+
+  /** Estimate first, then categorize the receipt's items; the refreshed row brings the new receipt suggestions. */
+  const step = async (task: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await task();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const askItemsEstimate = (receipt: ReceiptView) => step(async () => {
+    setItemsEstimate({ receiptId: receipt.receipt_id, estimate: await estimateCategorizeReceipt(receipt.receipt_id) });
+  });
+  const categorizeItems = (receipt: ReceiptView) => step(async () => {
+    setItemsEstimate(null);
+    const out = await categorizeReceipt(receipt.receipt_id, undefined, row.id);
+    if (out.row) onRowReplaced(out.row);
+  });
 
   const applyCategory = async (suggestion: CategorySuggestion) => {
     if (!onUseCategory) return;
@@ -125,6 +147,13 @@ export default function ReceiptBadge({ row, onRowReplaced, onOpenReceipt, onUseC
                       <Tag size={12} /> Use receipt category ({categorySuggestion.category_name})
                     </button>
                   )}
+                  {r.state === 'linked' && r.role === 'primary' && r.can_categorize_items && (
+                    <button className="btn btn-ghost" style={{ fontSize: '0.78rem', padding: '3px 10px' }}
+                      disabled={busy} onClick={() => askItemsEstimate(r)}
+                      title="Ask AI for the categories of this receipt's items, then use them for this transaction">
+                      <Sparkles size={12} /> Categorize with AI
+                    </button>
+                  )}
                   {r.state !== 'linked' && (
                     <button className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '3px 10px' }}
                       disabled={busy} onClick={() => act(r, 'link')}>
@@ -148,6 +177,23 @@ export default function ReceiptBadge({ row, onRowReplaced, onOpenReceipt, onUseC
                     </button>
                   )}
                 </div>
+                {itemsEstimate?.receiptId === r.receipt_id && (
+                  <div style={{ background: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)', padding: 8, marginTop: 6 }}>
+                    {itemsEstimate.estimate.requests === 0
+                      ? 'Every item already has your, a split or the transaction\'s category.'
+                      : <>One AI request{itemsEstimate.estimate.model ? ` with ${itemsEstimate.estimate.model}` : ''}, about
+                        ${itemsEstimate.estimate.estimate_usd.toFixed(3)} (${itemsEstimate.estimate.remaining_usd.toFixed(2)} of
+                        ${itemsEstimate.estimate.budget_usd.toFixed(2)} left this month). The transaction itself is not changed.</>}
+                    <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                      {itemsEstimate.estimate.requests > 0 && (
+                        <button className="btn btn-primary" style={{ fontSize: '0.78rem', padding: '3px 10px' }}
+                          disabled={busy} onClick={() => categorizeItems(r)}>Categorize</button>
+                      )}
+                      <button className="btn btn-ghost" style={{ fontSize: '0.78rem', padding: '3px 10px' }}
+                        onClick={() => setItemsEstimate(null)}>Cancel</button>
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
             {error && <div style={{ color: 'var(--danger)' }}>{error}</div>}

@@ -249,3 +249,38 @@ def test_no_row_category_when_some_items_are_uncategorized(env):
     view = _linked_view(env, r, "9.00", desc="Coop")
     assert view["category_suggestion"] is None
     assert [(l["amount_milliunits"], l["category_id"]) for l in view["split_suggestion"]] == [(-7000, "c1"), (-2000, "")]
+
+
+def test_unreviewed_row_prediction_is_not_offered_back_as_the_receipt_category(env):
+    r = receipt(env, "Metro Boutique", 139950, day="2026-12-05",
+                items=[item("Abelli 2.0 veste bomber ouatee - Jet Black, XL", 139950)])
+    rows = upload(env, dict(date="05.12.2026", desc="SP METRO BOUTIQUE", merchant="Metro Boutique", amount="139.95"))
+    row = env.db.get(ImportRow, rows[0]["id"])
+    row.category_id = row.edited_category_id = "c1"     # unreviewed prediction
+    row.category = row.edited_category = "Groceries"
+    row.status = "pending"
+    env.db.commit()
+    env.client.post(f"/import-rows/{row.id}/receipts", json={"receipt_id": r.id, "action": "link"})
+    view = next(x for x in env.client.get("/import-batches/plan-1/active").json()["rows"] if x["id"] == row.id)
+    linked = next(v for v in view["receipts"] if v["receipt_id"] == r.id)
+    assert linked["category_suggestion"] is None and linked["split_suggestion"] == []
+    detail = env.client.get(f"/receipts/{r.id}").json()
+    assert [i["category_source"] for i in detail["items"]] == ["uncategorized"]
+
+
+def _metro_view(env, items):
+    r = receipt(env, "Metro Boutique", 139950, day="2026-12-05", items=items)
+    return _linked_view(env, r, "139.95", desc="Metro Boutique")
+
+
+def test_can_categorize_items_needs_ai_and_an_item_left_to_categorize(env, monkeypatch):
+    from src.main import app
+    app.state.ai_transport = None
+    _categories(env)
+    jacket = [item("Abelli 2.0 veste bomber", 139950)]
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert _metro_view(env, jacket)["can_categorize_items"] is False                       # AI off
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    assert _metro_view(env, jacket)["can_categorize_items"] is True                        # uncategorized item
+    assert _metro_view(env, [item("Jacket", 139950, "c4", "ai")])["can_categorize_items"] is True   # AI may redo
+    assert _metro_view(env, [item("Jacket", 139950, "c4", "user")])["can_categorize_items"] is False  # all yours

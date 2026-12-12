@@ -5,6 +5,7 @@ import { fetchAISettings, removeAIKey, saveAIKey, saveAIModels } from '../api/cl
 import type { AISettingsView, KnownModel } from '../api/client';
 
 const OTHER = '__other__';
+const SAME = 'same';   // item categorization only: use the suggestions model
 
 const inputStyle: React.CSSProperties = {
   padding: '8px 12px', background: 'var(--bg-card)', border: '1px solid var(--border)',
@@ -17,6 +18,7 @@ const usd = (value: number) => `$${value < 0.01 ? value.toFixed(4) : value.toFix
 interface Choice { choice: string; custom: string }
 
 function initialChoice(model: string, source: string, known: KnownModel[]): Choice {
+  if (source === 'app-same') return { choice: SAME, custom: '' };
   if (source !== 'app') return { choice: '', custom: '' };
   return known.some((m) => m.id === model) ? { choice: model, custom: '' } : { choice: OTHER, custom: model };
 }
@@ -50,11 +52,14 @@ export default function AISettings() {
       {data && (
         <>
           <p style={{ fontSize: '0.85rem', color: data.feature.enabled ? 'var(--success)' : 'var(--text-muted)', marginBottom: 16 }}>
-            {data.feature.enabled ? `On · suggestions with ${labelOf(data, data.ai_model)}, receipts read with ${labelOf(data, data.ai_extraction_model)}` : data.feature.reason}
+            {data.feature.enabled
+              ? `On · suggestions with ${labelOf(data, data.ai_model)}, receipts read with ${labelOf(data, data.ai_extraction_model)}, items categorized with ${labelOf(data, data.ai_items_model)}`
+              : data.feature.reason}
           </p>
           <KeyForm data={data} onSaved={refresh} />
           {/* remounted when the saved models change, so the pickers start from the saved values */}
-          <ModelsForm key={[data.ai_model, data.model_source, data.ai_extraction_model, data.extraction_model_source].join('|')}
+          <ModelsForm key={[data.ai_model, data.model_source, data.ai_extraction_model, data.extraction_model_source,
+            data.ai_items_model, data.items_model_source].join('|')}
             data={data} onSaved={refresh} />
           <Usage data={data} />
         </>
@@ -119,16 +124,22 @@ function ModelsForm({ data, onSaved }: { data: AISettingsView; onSaved: (view: A
   const known = data.known_models;
   const [suggest, setSuggest] = useState<Choice>(() => initialChoice(data.ai_model, data.model_source, known));
   const [read, setRead] = useState<Choice>(() => initialChoice(data.ai_extraction_model, data.extraction_model_source, known));
-  const save = useMutation({ mutationFn: () => saveAIModels(chosenId(suggest), chosenId(read)), onSuccess: onSaved });
+  const [items, setItems] = useState<Choice>(() => initialChoice(data.ai_items_model, data.items_model_source, known));
+  const save = useMutation({
+    mutationFn: () => saveAIModels(chosenId(suggest), chosenId(read), chosenId(items)), onSuccess: onSaved,
+  });
 
   const savedSuggest = data.model_source === 'app' ? data.ai_model : null;
   const savedRead = data.extraction_model_source === 'app' ? data.ai_extraction_model : null;
-  const changed = chosenId(suggest) !== savedSuggest || chosenId(read) !== savedRead;
+  const savedItems = data.items_model_source === 'app' ? data.ai_items_model : data.items_model_source === 'app-same' ? SAME : null;
+  const changed = chosenId(suggest) !== savedSuggest || chosenId(read) !== savedRead || chosenId(items) !== savedItems;
   const fallback = data.fallback;
   const suggestDefault = `Default · ${labelOf(data, fallback.ai_model)} (${fallback.ai_model_source === 'env' ? 'backend/.env' : 'built in'})`;
   const readDefault = fallback.ai_extraction_model
     ? `Default · ${labelOf(data, fallback.ai_extraction_model)} (backend/.env)`
     : 'Same as suggestions';
+  const itemsDefault = fallback.ai_items_model_source === 'env-same' ? 'Default · Same as suggestions (backend/.env)'
+    : `Default · ${labelOf(data, fallback.ai_items_model)} (${fallback.ai_items_model_source === 'env' ? 'backend/.env' : 'built in'})`;
 
   return (
     <div style={{ marginBottom: 16 }}>
@@ -137,9 +148,11 @@ function ModelsForm({ data, onSaved }: { data: AISettingsView; onSaved: (view: A
         defaultLabel={suggestDefault} known={known} />
       <ModelPicker label="Reading receipts" purpose="extract" per="receipt" value={read} onChange={setRead}
         defaultLabel={readDefault} known={known} />
+      <ModelPicker label="Item categories" purpose="categorize_items" per="receipt" value={items} onChange={setItems}
+        defaultLabel={itemsDefault} known={known} sameOption />
       <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
         <button className="btn btn-primary" disabled={!changed || save.isPending
-          || (suggest.choice === OTHER && !suggest.custom.trim()) || (read.choice === OTHER && !read.custom.trim())}
+          || [suggest, read, items].some((c) => c.choice === OTHER && !c.custom.trim())}
           onClick={() => save.mutate()}>
           {save.isPending ? <><Loader2 size={14} className="loading-pulse" /> Saving…</> : 'Save models'}
         </button>
@@ -151,21 +164,24 @@ function ModelsForm({ data, onSaved }: { data: AISettingsView; onSaved: (view: A
 
 interface PickerProps {
   label: string;
-  purpose: 'categorize' | 'extract';
+  purpose: 'categorize' | 'extract' | 'categorize_items';
   per: string;
   value: Choice;
   onChange: (value: Choice) => void;
   defaultLabel: string;
   known: KnownModel[];
+  /** Offer "Same as suggestions" as an explicit choice (item categorization). */
+  sameOption?: boolean;
 }
 
-function ModelPicker({ label, purpose, per, value, onChange, defaultLabel, known }: PickerProps) {
+function ModelPicker({ label, purpose, per, value, onChange, defaultLabel, known, sameOption }: PickerProps) {
   return (
     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
       <label style={{ fontSize: '0.85rem', width: 130 }}>{label}</label>
       <select style={{ ...inputStyle, flex: '1 1 280px', minWidth: 0 }} value={value.choice} aria-label={`${label} model`}
         onChange={(e) => onChange({ ...value, choice: e.target.value })}>
         <option value="">{defaultLabel}</option>
+        {sameOption && <option value={SAME}>Same as suggestions</option>}
         {known.map((m) => (
           <option key={m.id} value={m.id}>
             {m.label} · ${m.price_per_mtok.input} / ${m.price_per_mtok.output} per M tokens · ≈ {usd(m.estimate_usd[purpose])} per {per}
@@ -200,8 +216,10 @@ function Usage({ data }: { data: AISettingsView }) {
           style={{ width: `${share * 100}%` }} />
       </div>
       <p style={{ ...hint, marginTop: 6 }}>
-        About {usd(usage.estimates_usd.categorize)} per suggestion and {usd(usage.estimates_usd.extract)} per receipt reading
-        {(!data.price_known.ai_model || !data.price_known.ai_extraction_model) && ' (cautious price for a model without a known price)'}.
+        About {usd(usage.estimates_usd.categorize)} per suggestion, {usd(usage.estimates_usd.extract)} per receipt reading
+        and {usd(usage.estimates_usd.categorize_items ?? 0)} per receipt's item categories
+        {(!data.price_known.ai_model || !data.price_known.ai_extraction_model || !data.price_known.ai_items_model)
+          && ' (cautious price for a model without a known price)'}.
         Requests stop when the budget is reached.
       </p>
     </>
