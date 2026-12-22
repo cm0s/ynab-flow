@@ -294,6 +294,13 @@ def require_admin(request: Request, db: Session = Depends(get_db)) -> str:
     return "admin"
 
 
+def hide_when_auth_enabled() -> None:
+    """The dependency of the API docs routes: with authentication enabled they answer 404, session or not,
+    so the public app does not publish its route list (design D8)."""
+    if _config.enabled:
+        raise HTTPException(status_code=404)
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------

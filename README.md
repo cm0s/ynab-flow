@@ -31,7 +31,7 @@ pip install -r requirements.txt
 fastapi dev src/main.py
 ```
 
-The backend API will be available at `http://localhost:8000`. You can view the API documentation at `http://localhost:8000/docs`.
+The backend API will be available at `http://localhost:8000`. You can view the API documentation at `http://localhost:8000/docs` while sign-in is off.
 
 ### 2. Running the Frontend
 
@@ -65,6 +65,7 @@ Sign-in is built in: one admin account with a password and a 6-digit one-time co
 - **Sessions** are kept by the server and sent as an HttpOnly, Secure, SameSite=Strict cookie, so the frontend and the API must share one origin. A session ends on sign-out, after 7 days without use, or 30 days after sign-in.
 - **Limits:** 5 failed sign-ins from one address within 15 minutes block that address for 15 minutes. 5 sign-ins within an hour with the right password but a wrong code suspend every sign-in for an hour, and each is logged as a warning: if that was not you, replace the credentials.
 - **Origins:** with sign-in on, requests that change data (POST, PUT, PATCH, DELETE) must carry an `Origin` header, or failing that a `Referer`, from `ALLOWED_ORIGINS`. Browsers do this on their own; scripts calling the API must set the header.
+- **API docs:** with sign-in on, `/docs`, `/redoc` and `/openapi.json` answer 404, signed in or not, so the public app does not publish its route list. They work in local development without credentials.
 - **Recovery** (lost authenticator, leaked password): run the helper again and replace the three values. Every existing session ends.
 
 ## Hosting

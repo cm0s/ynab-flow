@@ -67,6 +67,7 @@
 
   Verify with tests that drive it with monkeypatched `getpass`/`input` and a frozen time: success prints values that pass `validate_auth_config()` and sign in through the API; a wrong code and mismatched passwords print no values; the plain password never appears in the output.
 - [x] 2.9 Update `backend/.env.example` (the three variables, `AUTH_REQUIRED`, the `$` quoting note, Supabase lines removed) and remove `SUPABASE_URL` and `ADMIN_USER_ID` from `render.yaml`. Verify by reading the files, and check that `grep -rni supabase backend/` finds nothing outside `venv/`.
+- [x] 2.10 Hide the API docs when authentication is enabled (design D8): turn off FastAPI's default docs routes and serve `/docs`, `/redoc` and `/openapi.json` through routes that depend on `hide_when_auth_enabled`. Verify with tests: with authentication on, all three answer 404 before and after sign-in; without it, the schema lists the API routes and both pages load; the route walk expects 404 from the docs routes and fails if the guard is removed from one (check once by hand).
 
 ## 3. Frontend
 
@@ -99,7 +100,7 @@
 
   Verify that `grep -rni supabase README.md AGENTS.md docs/` only finds the line pointing to the follow-up migration, if any.
 - [x] 4.2 Run `cd backend && pytest tests/ -v`, then `cd frontend && pnpm run lint`, `pnpm run test:flow` and the placeholder build from `AGENTS.md`. Verify that all pass.
-- [ ] 4.3 End to end with the real helper: run `python -m src.auth_setup`, add the secret to an authenticator, put the values in `backend/.env`, start `./dev.sh`, and sign in with a live code. Then remove the values. Verify that sign-in works with credentials and that the app reopens without a form once they are removed.
+- [x] 4.3 End to end with the real helper: run `python -m src.auth_setup`, add the secret to an authenticator, put the values in `backend/.env`, start `./dev.sh`, and sign in with a live code. Then remove the values. Verify that sign-in works with credentials and that the app reopens without a form once they are removed.
 
 ## Workflow follow-up
 

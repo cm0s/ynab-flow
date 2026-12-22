@@ -27,6 +27,7 @@ COOKIE = auth.COOKIE_NAME
 T0 = 1_800_000_010.0          # 10 seconds into a 30-second step
 DAY = 86_400
 OPEN_ROUTES = {("GET", "/health"), ("POST", "/auth/login"), ("POST", "/auth/logout"), ("GET", "/auth/session")}
+DOCS_ROUTES = {("GET", "/docs"), ("GET", "/redoc"), ("GET", "/openapi.json")}   # 404 when authentication is on
 
 
 def code_at(t, offset=0):
@@ -336,7 +337,8 @@ def test_every_api_route_requires_a_session(api):
             if (method, route.path) in OPEN_ROUTES:
                 continue
             response = client.request(method, path)
-            assert response.status_code == 401, f"{method} {route.path} answered {response.status_code}"
+            expected = 404 if (method, route.path) in DOCS_ROUTES else 401
+            assert response.status_code == expected, f"{method} {route.path} answered {response.status_code}"
             checked += 1
     assert checked >= 62
 
@@ -344,11 +346,36 @@ def test_every_api_route_requires_a_session(api):
 def test_access_is_decided_by_one_dependency_and_no_route_sets_credentials():
     from src.main import app
     routes = [route for route in app.routes if isinstance(route, APIRoute)]
+    docs_paths = {path for _, path in DOCS_ROUTES}
     for route in routes:
+        guard = auth.hide_when_auth_enabled if route.path in docs_paths else auth.require_admin
         if route.path != "/health" and not route.path.startswith("/auth/"):
-            assert any(dep.call is auth.require_admin for dep in route.dependant.dependencies), route.path
+            assert any(dep.call is guard for dep in route.dependant.dependencies), route.path
+    assert docs_paths <= {route.path for route in routes}
     auth_routes = {(method, r.path) for r in routes if r.path.startswith("/auth") for method in r.methods}
     assert auth_routes == OPEN_ROUTES - {("GET", "/health")}    # no sign-up, setup or password change
+
+
+def test_api_docs_are_hidden_when_authentication_is_on(api):
+    client = api()
+    for _, path in DOCS_ROUTES:
+        assert client.get(path).status_code == 404, path
+    assert sign_in(client).status_code == 204
+    for _, path in DOCS_ROUTES:
+        assert client.get(path).status_code == 404, f"{path} shown to a signed-in session"
+
+
+def test_api_docs_are_served_in_local_development():
+    from src.main import app
+    client = TestClient(app)
+    schema = client.get("/openapi.json")
+    assert schema.status_code == 200
+    paths = schema.json()["paths"]
+    assert "/plans" in paths and "/auth/login" in paths
+    assert not {"/docs", "/redoc", "/openapi.json"} & set(paths)      # the docs do not list themselves
+    for path in ("/docs", "/redoc"):
+        page = client.get(path)
+        assert page.status_code == 200 and "/openapi.json" in page.text, path
 
 
 # --- limits (design D4, D5) ---

@@ -14,6 +14,7 @@ The app is moving off Render, GitHub Pages and Supabase to the owner's own serve
 - Repeated failed sign-ins are limited per client address. Repeated wrong codes after a correct password suspend sign-in for a while and are logged.
 - Requests that change data must come from an allowed origin (`ALLOWED_ORIGINS`), in addition to the `SameSite` cookie.
 - Every API route except `GET /health` and the sign-in route requires a session. All 62 protected routes already use one auth dependency, which is replaced.
+- With authentication on, the API docs (`/docs`, `/redoc`, `/openapi.json`) answer 404, so the public app does not publish its route list. They stay available in local development.
 - Local development keeps working without credentials: with no credentials configured and `AUTH_REQUIRED` unset, the API stays open as today. With `AUTH_REQUIRED=true` and missing or malformed credentials, the backend refuses to start.
 - Frontend: a new sign-in form (username, password, code), a session check on load, a return to the form whenever the API answers 401, and sign-out through the API. `@supabase/supabase-js` is removed.
 - Dependencies: `argon2-cffi` and `pyotp` are added; `python-jose` is removed.
@@ -33,6 +34,7 @@ None. No existing spec describes authentication.
 - **Backend:**
   - `src/auth.py` rewritten: credential check, sessions, the `verify_token` replacement used by all routes, and the origin check.
   - New routes: `POST /auth/login`, `POST /auth/logout`, `GET /auth/session`.
+  - FastAPI's default docs routes replaced by routes that answer 404 when authentication is on.
   - New command-line helper `python -m src.auth_setup`.
   - New Alembic migration for the `auth_sessions` table. The last accepted TOTP time step goes in `app_settings`.
   - `tests/test_auth.py` rewritten.

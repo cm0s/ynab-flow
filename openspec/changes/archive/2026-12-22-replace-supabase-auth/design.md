@@ -99,8 +99,13 @@ The error names the variable, not its value. Setting only one variable therefore
 | `POST /auth/login` | Body `{username, password, code}`. Returns 204 and sets the cookie on success; 401 with a generic message, 429 when limited. Open when authentication is enabled; returns 404 when it is disabled |
 | `POST /auth/logout` | Deletes the session row if any, clears the cookie, returns 204. Works without a valid session, so a stale tab can always sign out |
 | `GET /auth/session` | `{"auth_enabled": bool, "authenticated": bool}`. Never 401, so the frontend can call it before deciding what to show |
+| `GET /docs`, `GET /redoc`, `GET /openapi.json` | The API docs. 404 when authentication is enabled, with or without a session; served as before when it is disabled |
 
 `verify_token` is renamed `require_admin`, and the 62 `Depends(verify_token)` call sites are updated mechanically. FastAPI resolves dependencies in parameter order, so in the seven routes that also take `Depends(get_ynab_client)`, `require_admin` is moved before it: without a session they answer 401 before anything else runs (otherwise a missing `YNAB_API_KEY` would show as 500 first).
+
+The API docs are hidden when authentication is enabled, so the public app does not publish its route list. FastAPI's own docs routes are turned off (`docs_url`, `redoc_url` and `openapi_url` set to `None`) and replaced by three routes with the same paths that depend on `hide_when_auth_enabled`. That dependency reads the configuration on each request, like `require_admin`, so tests can switch authentication on and off without rebuilding the app. The routes are left out of the schema, and the route walk expects 404 from them.
+
+*Alternative:* **show the docs to a signed-in session.** That would add a second kind of protected route for little use: the owner reads the docs in local development, where they stay open.
 
 ### D9. Frontend
 - **Startup:** `App` calls `GET /auth/session` on load and shows the sign-in form, a loader or the app.

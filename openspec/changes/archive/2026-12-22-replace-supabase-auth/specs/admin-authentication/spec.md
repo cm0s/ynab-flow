@@ -106,7 +106,7 @@ When the configured username, password hash or TOTP secret changes, every sessio
 - **THEN** every existing session is answered with 401 and only a sign-in with the new password works
 
 ### Requirement: Every API route requires a session
-When authentication is enabled, every API route except the health check and the sign-in route SHALL answer 401 without a valid session, without doing any work.
+When authentication is enabled, every API route except the health check, the sign-in route and the hidden API documentation SHALL answer 401 without a valid session, without doing any work.
 
 #### Scenario: Request without a session
 - **WHEN** a request without a session cookie, or with an unknown or expired one, calls any data route such as the plans list or the CSV upload
@@ -119,6 +119,17 @@ When authentication is enabled, every API route except the health check and the 
 #### Scenario: Session status
 - **WHEN** the app asks whether it is signed in
 - **THEN** the answer says whether the current request has a valid session and whether authentication is enabled at all, and reveals nothing else
+
+### Requirement: API documentation hidden when authentication is enabled
+When authentication is enabled, the interactive API documentation and the machine-readable API description SHALL answer 404, with or without a session, as if they did not exist. When authentication is disabled, they SHALL stay available.
+
+#### Scenario: Documentation on the public app
+- **WHEN** anyone, signed in or not, opens the API documentation or the API description while authentication is enabled
+- **THEN** the response is 404 and no route is listed
+
+#### Scenario: Documentation in local development
+- **WHEN** the backend runs without authentication
+- **THEN** the API documentation and the API description are served as before
 
 ### Requirement: Limit failed sign-ins per client
 After 5 failed sign-ins from one client address within 15 minutes, further sign-in attempts from that address SHALL be refused with 429 until those 15 minutes have passed, whether or not the credentials are correct.
