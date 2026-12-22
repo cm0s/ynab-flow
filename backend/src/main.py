@@ -4,7 +4,8 @@ import re
 from threading import Lock
 from dataclasses import asdict
 from dotenv import load_dotenv
-from fastapi import FastAPI, BackgroundTasks, Depends, HTTPException, UploadFile, File, Query, Response
+from fastapi import FastAPI, BackgroundTasks, Depends, HTTPException, UploadFile, File, Query, Request, Response
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Optional, List
@@ -26,7 +27,9 @@ from src.reconciliation import (
     COMPLETED, candidate_transactions, refresh_history, reconcile_rows, suggest_transfer_accounts, transfer_payee_for,
 )
 from src.models import Plan, Account, CategoryGroup, Category, Payee, Rule, Transaction, ImportBatch, ImportRow, SourceRecord, SourceExport
-from src.auth import OriginCheckMiddleware, require_admin, router as auth_router, validate_auth_config
+from src.auth import (
+    OriginCheckMiddleware, hide_when_auth_enabled, require_admin, router as auth_router, validate_auth_config,
+)
 from src.categories import CategoryDirectory
 from src import model_registry, settings
 from src.splits import SplitError, SplitLine, clear_splits, set_splits, split_views
@@ -35,7 +38,7 @@ from src.precedence import TARGETS, alternatives as row_alternatives, apply_prec
 
 validate_auth_config()
 
-app = FastAPI(title="YNAB Flow API")
+app = FastAPI(title="YNAB Flow API", docs_url=None, redoc_url=None, openapi_url=None)   # docs: see below
 training_lock = Lock()
 receipt_fetch_lock = Lock()
 app.state.ai_transport = None   # tests and the local fake stack inject a fake Claude transport here
@@ -52,6 +55,27 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(auth_router)
+
+
+# API docs: served only while authentication is off (local development); with it on they answer 404 (design D8)
+def _docs_schema_url(request: Request) -> str:
+    return request.scope.get("root_path", "").rstrip("/") + "/openapi.json"
+
+
+@app.get("/openapi.json", include_in_schema=False, dependencies=[Depends(hide_when_auth_enabled)])
+def openapi_schema():
+    return app.openapi()
+
+
+@app.get("/docs", include_in_schema=False, dependencies=[Depends(hide_when_auth_enabled)])
+def swagger_docs(request: Request):
+    return get_swagger_ui_html(openapi_url=_docs_schema_url(request), title=f"{app.title} - Swagger UI")
+
+
+@app.get("/redoc", include_in_schema=False, dependencies=[Depends(hide_when_auth_enabled)])
+def redoc_docs(request: Request):
+    return get_redoc_html(openapi_url=_docs_schema_url(request), title=f"{app.title} - ReDoc")
+
 
 @app.on_event("startup")
 def recover_interrupted_writes():

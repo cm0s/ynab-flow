@@ -8,7 +8,7 @@
 ## Commands
 
 Backend: `cd backend && source venv/bin/activate`
-- `fastapi dev src/main.py` — dev server :8000, docs at /docs
+- `fastapi dev src/main.py` — dev server :8000, docs at /docs (404 when sign-in is on)
 - `alembic upgrade head` — apply database migrations before starting a new installation
 - `pytest tests/ -v` — all tests; `pytest tests/test_<module>.py -v` for one file
 
@@ -23,7 +23,7 @@ Both servers must run simultaneously during local development. DB migrations: Al
 
 - Hosting is moving to one container that serves the frontend and the API from the same origin (OpenSpec change `deploy-to-coolify`). The old GitHub Pages + Render setup (`render.yaml`, `.github/workflows/deploy-frontend.yml`) can no longer sign in and stays only until that change removes it.
 - Sign-in is built in (`src/auth.py`, capability `admin-authentication`): one admin, password + TOTP, server-side sessions in the `__Host-ynab_session` cookie. Credentials come only from `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH` and `ADMIN_TOTP_SECRET`, generated with `python -m src.auth_setup`. Any of them, or `AUTH_REQUIRED=true`, turns sign-in on, and the backend then refuses to start until all three are valid. Hosted backends set `AUTH_REQUIRED=true`.
-- Every API route except `/health` and `/auth/*` takes `_user: str = Depends(require_admin)`, placed before any other dependency that does work (such as `get_ynab_client`). `tests/test_auth.py` walks all routes and fails if one answers without a session.
+- Every API route except `/health`, `/auth/*` and the API docs takes `_user: str = Depends(require_admin)`, placed before any other dependency that does work (such as `get_ynab_client`). The docs (`/docs`, `/redoc`, `/openapi.json`) use `hide_when_auth_enabled` instead and answer 404 when sign-in is on. `tests/test_auth.py` walks all routes and fails if one answers without a session.
 - With sign-in on, POST/PUT/PATCH/DELETE must come from an origin in `ALLOWED_ORIGINS` (origin only, no path or trailing slash); scripts must send `Origin`.
 - Tests start with sign-in off (`tests/conftest.py`); `tests/test_auth.py` shows how to turn it on with a low-cost hash and a frozen clock. Never use real credentials in tests.
 - Production frontend builds require `VITE_API_URL`. Never expose backend secrets through `VITE_` variables.
