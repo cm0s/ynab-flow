@@ -26,7 +26,7 @@ from src.reconciliation import (
     COMPLETED, candidate_transactions, refresh_history, reconcile_rows, suggest_transfer_accounts, transfer_payee_for,
 )
 from src.models import Plan, Account, CategoryGroup, Category, Payee, Rule, Transaction, ImportBatch, ImportRow, SourceRecord, SourceExport
-from src.auth import verify_token, validate_auth_config
+from src.auth import OriginCheckMiddleware, require_admin, router as auth_router, validate_auth_config
 from src.categories import CategoryDirectory
 from src import model_registry, settings
 from src.splits import SplitError, SplitLine, clear_splits, set_splits, split_views
@@ -41,8 +41,9 @@ receipt_fetch_lock = Lock()
 app.state.ai_transport = None   # tests and the local fake stack inject a fake Claude transport here
 app.state.ai_key_checker = None  # likewise a fake key/model check; None uses the Models API (src.ai.client.check_access)
 
-# CORS — allow frontend origins
+# Allowed frontend origins: requests that change data must come from one of them when sign-in is on (src/auth.py)
 allowed_origins = [origin.strip() for origin in os.environ.get("ALLOWED_ORIGINS", "http://localhost:5173").split(",") if origin.strip()]
+app.add_middleware(OriginCheckMiddleware, allowed_origins=allowed_origins)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
@@ -50,6 +51,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(auth_router)
 
 @app.on_event("startup")
 def recover_interrupted_writes():
@@ -90,7 +92,7 @@ def health_check():
 
 
 @app.get("/features")
-def get_features(db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def get_features(db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Which optional features (receipts, AI) are on, and why not. Never includes secret values."""
     return settings.features(settings.current(db))
 
@@ -115,7 +117,7 @@ def _receipt_counts(db: Session) -> dict:
 
 
 @app.get("/receipts/status")
-def receipts_status(db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def receipts_status(db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Mailbox configuration, per-folder fetch state and errors in plain terms, and receipt counts."""
     from src.mail.fetch import mailbox_status
     s = settings.current(db)
@@ -124,7 +126,7 @@ def receipts_status(db: Session = Depends(get_db), _user: str = Depends(verify_t
 
 
 @app.post("/receipts/fetch")
-def receipts_fetch(db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def receipts_fetch(db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Read new messages from every configured mailbox (read-only) and extract receipts."""
     from src.mail.fetch import fetch_receipts, mailbox_status
     s = settings.current(db)
@@ -148,8 +150,8 @@ def receipts_fetch(db: Session = Depends(get_db), _user: str = Depends(verify_to
 @app.post("/sync/budgets")
 def sync_budgets(
     db: Session = Depends(get_db),
+    _user: str = Depends(require_admin),
     client: YnabClient = Depends(get_ynab_client),
-    _user: str = Depends(verify_token),
 ):
     """Fetch and upsert basic budget and account structures."""
     try:
@@ -164,8 +166,8 @@ def sync_plan_data(
     plan_id: str,
     full: bool = Query(False, description="Reset knowledge and re-fetch everything"),
     db: Session = Depends(get_db),
+    _user: str = Depends(require_admin),
     client: YnabClient = Depends(get_ynab_client),
-    _user: str = Depends(verify_token),
 ):
     """Fetch delta updates for Categories, Payees, and Transactions for a specific plan."""
     plan = db.query(Plan).filter(Plan.id == plan_id).first()
@@ -191,8 +193,8 @@ def start_plan_sync(
     background_tasks: BackgroundTasks,
     full: bool = False,
     db: Session = Depends(get_db),
+    _user: str = Depends(require_admin),
     client: YnabClient = Depends(get_ynab_client),
-    _user: str = Depends(verify_token),
 ):
     from src.sync_jobs import start_job, run_job
     if not db.get(Plan, plan_id):
@@ -204,7 +206,7 @@ def start_plan_sync(
 
 
 @app.get("/sync/jobs/{job_id}")
-def get_sync_job(job_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def get_sync_job(job_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     from src.models import SyncJob
     from src.sync_jobs import expire_job
     job = db.get(SyncJob, job_id)
@@ -249,7 +251,7 @@ class RuleCreate(BaseModel):
 # ---------------------------------------------------------------------------
 
 @app.post("/normalize")
-def normalize_memo(req: NormalizeRequest, _user: str = Depends(verify_token)):
+def normalize_memo(req: NormalizeRequest, _user: str = Depends(require_admin)):
     """Normalize a raw bank memo (FR-3)."""
     result = normalize(req.memo)
     return {
@@ -259,7 +261,7 @@ def normalize_memo(req: NormalizeRequest, _user: str = Depends(verify_token)):
     }
 
 @app.post("/classify")
-def classify_transaction(req: ClassifyRequest, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def classify_transaction(req: ClassifyRequest, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Normalize a memo and run it through the rule engine (FR-3 + FR-4)."""
     norm = normalize(req.memo)
     engine = RuleEngine(db, req.plan_id)
@@ -281,7 +283,7 @@ def classify_transaction(req: ClassifyRequest, db: Session = Depends(get_db), _u
     }
 
 @app.get("/rules")
-def list_rules(plan_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def list_rules(plan_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """List all rules for a plan, ordered by priority."""
     rules = (
         db.query(Rule)
@@ -300,7 +302,7 @@ def list_rules(plan_id: str, db: Session = Depends(get_db), _user: str = Depends
     ]
 
 @app.post("/rules")
-def create_rule(req: RuleCreate, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def create_rule(req: RuleCreate, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Create a new deterministic rule."""
     rule = Rule(
         plan_id=req.plan_id,
@@ -335,7 +337,7 @@ class PredictRequest(BaseModel):
     category_name: str = ""
 
 @app.post("/predict")
-def predict_transaction(req: PredictRequest, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def predict_transaction(req: PredictRequest, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Full prediction orchestration (FR-7)."""
     plan = db.query(Plan).filter(Plan.id == req.plan_id).first()
     if not plan:
@@ -370,7 +372,7 @@ def predict_transaction(req: PredictRequest, db: Session = Depends(get_db), _use
     }
 
 @app.post("/train")
-def train_models(plan_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def train_models(plan_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Train ML models from historical YNAB transactions (FR-6.4)."""
     plan = db.query(Plan).filter(Plan.id == plan_id).first()
     if not plan:
@@ -389,13 +391,13 @@ def train_models(plan_id: str, db: Session = Depends(get_db), _user: str = Depen
         training_lock.release()
 
 @app.get("/models")
-def get_models(db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def get_models(db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Model versions, newest first, with training counts and held-out comparisons."""
     return {"versions": model_registry.list_versions(db)}
 
 
 @app.post("/models/{version_id}/activate")
-def activate_model(version_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def activate_model(version_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Restore a retired model version (rollback)."""
     if not training_lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="Model training is running. Try again when it finishes.")
@@ -580,7 +582,7 @@ async def upload_csv(
     account_id: str = Query(..., description="Target account (local id) the file belongs to"),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    _user: str = Depends(verify_token),
+    _user: str = Depends(require_admin),
 ):
     """Upload a bank CSV for a target account; predictions and identities are persisted as an import batch."""
     plan = db.query(Plan).filter(Plan.id == plan_id).first()
@@ -658,7 +660,7 @@ class ReclassifyRequest(BaseModel):
     batch_id: Optional[str] = None
 
 @app.post("/reclassify")
-def reclassify(req: ReclassifyRequest, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def reclassify(req: ReclassifyRequest, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Re-run classification on a persisted import batch using its persisted account."""
     plan = db.query(Plan).filter(Plan.id == req.plan_id).first()
     if not plan:
@@ -687,7 +689,7 @@ def reclassify(req: ReclassifyRequest, db: Session = Depends(get_db), _user: str
 
 
 @app.get("/import-batches/{plan_id}/active")
-def get_active_batch(plan_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def get_active_batch(plan_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Return the active import batch for a plan, or 404."""
     batch = db.query(ImportBatch).filter(
         ImportBatch.plan_id == plan_id, ImportBatch.status == "active"
@@ -710,7 +712,7 @@ class ImportRowsUpdateRequest(BaseModel):
     updates: List[ImportRowUpdate]
 
 @app.patch("/import-rows")
-def update_import_rows(req: ImportRowsUpdateRequest, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def update_import_rows(req: ImportRowsUpdateRequest, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Bulk-save review state changes on import rows. Bank evidence is not editable."""
     updated = 0
     for u in req.updates:
@@ -745,7 +747,7 @@ def _retryable(rows: List[ImportRow]) -> List[ImportRow]:
 
 
 @app.post("/import-batches/{batch_id}/complete")
-def complete_batch(batch_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def complete_batch(batch_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Mark an import batch as completed once every row is handled or ignored."""
     batch = db.query(ImportBatch).filter(ImportBatch.id == batch_id).first()
     if not batch:
@@ -762,7 +764,7 @@ def complete_batch(batch_id: str, db: Session = Depends(get_db), _user: str = De
 
 
 @app.post("/import-batches/{batch_id}/discard")
-def discard_batch(batch_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def discard_batch(batch_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Remove an active import that has not been pushed.
 
     Rows already in YNAB (and any record that may have reached YNAB) keep their
@@ -835,8 +837,8 @@ def _reconcile_batch_rows(db: Session, batch: ImportBatch, rows: List[ImportRow]
 def reconcile_batch(
     batch_id: str,
     db: Session = Depends(get_db),
+    _user: str = Depends(require_admin),
     client: YnabClient = Depends(get_ynab_client),
-    _user: str = Depends(verify_token),
 ):
     """Refresh YNAB history and update reconciliation / repayment state on pending rows."""
     batch = db.query(ImportBatch).filter(ImportBatch.id == batch_id).first()
@@ -850,7 +852,7 @@ def reconcile_batch(
 
 
 @app.get("/import-rows/{row_id}/candidates")
-def row_candidates(row_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def row_candidates(row_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """YNAB transactions this blocked row could be linked to."""
     row = _owned_row(db, row_id)
     return {"candidates": candidate_transactions(db, row)}
@@ -861,7 +863,7 @@ class RowResolution(BaseModel):
     ynab_transaction_id: Optional[str] = None
 
 @app.post("/import-rows/{row_id}/resolve")
-def resolve_row(row_id: str, req: RowResolution, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def resolve_row(row_id: str, req: RowResolution, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Resolve a reconciliation block without touching immutable bank values."""
     row = _owned_row(db, row_id)
     rec = row.source_record
@@ -918,7 +920,7 @@ class SplitsRequest(BaseModel):
     lines: List[SplitLineIn]
 
 @app.put("/import-rows/{row_id}/splits")
-def put_splits(row_id: str, req: SplitsRequest, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def put_splits(row_id: str, req: SplitsRequest, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Replace a row's split lines; they must sum exactly to the bank amount."""
     row = _owned_row(db, row_id)
     if row.write_state in COMPLETED:
@@ -933,7 +935,7 @@ def put_splits(row_id: str, req: SplitsRequest, db: Session = Depends(get_db), _
 
 
 @app.delete("/import-rows/{row_id}/splits")
-def delete_splits(row_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def delete_splits(row_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Clear the split so the row returns to a single category."""
     row = _owned_row(db, row_id)
     if row.write_state in COMPLETED:
@@ -993,7 +995,7 @@ class AISuggestRequest(BaseModel):
 
 @app.post("/import-batches/{batch_id}/ai-suggest")
 def ai_suggest_batch(batch_id: str, req: Optional[AISuggestRequest] = None, db: Session = Depends(get_db),
-                     _user: str = Depends(verify_token)):
+                     _user: str = Depends(require_admin)):
     """AI suggestions for rows that rules, user edits and confident history do not settle. Rows stay pending."""
     batch = db.query(ImportBatch).filter(ImportBatch.id == batch_id).first()
     if not batch:
@@ -1007,7 +1009,7 @@ def ai_suggest_batch(batch_id: str, req: Optional[AISuggestRequest] = None, db: 
 
 
 @app.post("/import-rows/{row_id}/ai-suggest")
-def ai_suggest_row(row_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def ai_suggest_row(row_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """AI suggestion for one row."""
     row = _owned_row(db, row_id)
     if not _ai_eligible(row):
@@ -1019,7 +1021,7 @@ def ai_suggest_row(row_id: str, db: Session = Depends(get_db), _user: str = Depe
 
 
 @app.get("/ai/usage")
-def ai_usage(db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def ai_usage(db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Month-to-date AI cost against the budget, and the cost per request priced for the chosen models."""
     from src.ai.client import usage_summary
     s = settings.current(db)
@@ -1090,13 +1092,13 @@ def _check_ai_access(api_key: str, model: str) -> None:
 
 
 @app.get("/settings/ai")
-def get_ai_settings(db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def get_ai_settings(db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Where the AI key and models come from, model prices and estimates. Never includes the key itself."""
     return _ai_settings_view(db)
 
 
 @app.put("/settings/ai/key")
-def save_ai_key(req: AIKeyRequest, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def save_ai_key(req: AIKeyRequest, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Check a new key with Anthropic, then store it encrypted; it applies to the next AI request."""
     from src.ai.client import price_known
     key = req.api_key.strip()
@@ -1113,7 +1115,7 @@ def save_ai_key(req: AIKeyRequest, db: Session = Depends(get_db), _user: str = D
 
 
 @app.delete("/settings/ai/key")
-def remove_ai_key(db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def remove_ai_key(db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Remove the key stored in the app; the backend/.env key, if any, applies again."""
     settings.save_value(db, settings.STORED_KEY, None)
     db.commit()
@@ -1121,7 +1123,7 @@ def remove_ai_key(db: Session = Depends(get_db), _user: str = Depends(verify_tok
 
 
 @app.put("/settings/ai/models")
-def save_ai_models(req: AIModelsRequest, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def save_ai_models(req: AIModelsRequest, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Store the suggestions, receipt-reading and item models; entered IDs are checked with Anthropic when a key is set."""
     from src.ai.client import price_known
     s = settings.current(db)
@@ -1146,7 +1148,7 @@ class ReceiptDecision(BaseModel):
     action: str  # link | unlink | reject
 
 @app.post("/import-rows/{row_id}/receipts")
-def decide_row_receipt(row_id: str, req: ReceiptDecision, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def decide_row_receipt(row_id: str, req: ReceiptDecision, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Link, unlink or reject a receipt for a row. Receipts add evidence only; bank values never change."""
     from src.models import Receipt
     row = _owned_row(db, row_id)
@@ -1202,7 +1204,7 @@ def list_receipts(
     mailbox: Optional[str] = None, q: Optional[str] = None,
     date_from: Optional[str] = Query(None, alias="from"), date_to: Optional[str] = Query(None, alias="to"),
     page: int = 1, page_size: int = 50,
-    db: Session = Depends(get_db), _user: str = Depends(verify_token),
+    db: Session = Depends(get_db), _user: str = Depends(require_admin),
 ):
     """Stored receipts and skipped messages, filtered and paginated, newest first."""
     from src.receipts.browse import list_receipts as browse
@@ -1230,7 +1232,7 @@ class RereadJobRequest(BaseModel):
 
 @app.post("/receipts/reread-jobs")
 def start_reread_job(req: RereadJobRequest, response: Response, background_tasks: BackgroundTasks,
-                     db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+                     db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Read the selected receipts with AI in one background run (estimate first with estimate_only)."""
     from sqlalchemy.orm import sessionmaker
     from src.receipts import reread_jobs
@@ -1255,7 +1257,7 @@ def start_reread_job(req: RereadJobRequest, response: Response, background_tasks
 
 
 @app.get("/receipts/reread-jobs/current")
-def current_reread_job(db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def current_reread_job(db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """The latest bulk AI read (running or finished), so progress survives a page reload."""
     from src.receipts import reread_jobs
     job = reread_jobs.latest(db)
@@ -1272,13 +1274,13 @@ def _reread_job(db: Session, job_id: str):
 
 
 @app.get("/receipts/reread-jobs/{job_id}")
-def get_reread_job(job_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def get_reread_job(job_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     from src.receipts import reread_jobs
     return reread_jobs.view(_reread_job(db, job_id))
 
 
 @app.post("/receipts/reread-jobs/{job_id}/stop")
-def stop_reread_job(job_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def stop_reread_job(job_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Send no new request; answers already requested are still stored."""
     from src.receipts import reread_jobs
     return reread_jobs.view(reread_jobs.stop(db, _reread_job(db, job_id)))
@@ -1286,7 +1288,7 @@ def stop_reread_job(job_id: str, db: Session = Depends(get_db), _user: str = Dep
 
 @app.get("/receipts/{receipt_id}")
 def get_receipt(receipt_id: str, plan_id: Optional[str] = None,
-                db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+                db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """One receipt with its items, evidence, corrected fields, extracted values and linked rows."""
     return _receipt_detail(db, _receipt(db, receipt_id), plan_id)
 
@@ -1300,7 +1302,7 @@ MATCHING_FIELDS = {"merchant", "purchase_date", "total_milliunits", "currency", 
 
 @app.patch("/receipts/{receipt_id}")
 def correct_receipt(receipt_id: str, req: ReceiptCorrection, plan_id: Optional[str] = None,
-                    db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+                    db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Store the user's corrections (kept over any later extraction), then match the receipt again."""
     from src.receipts.matching import rematch_receipt
     from src.receipts.review import CorrectionError, correct, reset
@@ -1323,7 +1325,7 @@ def correct_receipt(receipt_id: str, req: ReceiptCorrection, plan_id: Optional[s
 
 @app.get("/receipts/{receipt_id}/candidates")
 def receipt_candidates(receipt_id: str, plan_id: Optional[str] = None,
-                       db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+                       db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Rows from any import, including rows already in YNAB, scored against this receipt."""
     from src.receipts.browse import candidates
     return {"candidates": candidates(db, _receipt(db, receipt_id), _plan_directory(db, plan_id))}
@@ -1335,7 +1337,7 @@ class ReceiptLink(BaseModel):
 
 @app.post("/receipts/{receipt_id}/links")
 def link_receipt(receipt_id: str, req: ReceiptLink, plan_id: Optional[str] = None,
-                 db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+                 db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Link a receipt to a row of any import as evidence; the row and YNAB are never changed."""
     receipt = _receipt(db, receipt_id)
     if receipt.status == "not_receipt":
@@ -1355,7 +1357,7 @@ class ReceiptClassification(BaseModel):
 
 @app.post("/receipts/{receipt_id}/classify")
 def classify_receipt(receipt_id: str, req: ReceiptClassification, plan_id: Optional[str] = None,
-                     db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+                     db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Mark a message as a receipt (re-read read-only from the mailbox) or as not a receipt; fetches keep it."""
     from src.mail.fetch import rescue
     from src.receipts.matching import rematch_receipt
@@ -1395,7 +1397,7 @@ def _ai_estimate(db: Session, purpose: str, requests: int) -> dict:
 
 @app.post("/receipts/{receipt_id}/reread")
 def reread_receipt(receipt_id: str, req: AIRequestOptions, plan_id: Optional[str] = None,
-                   db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+                   db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Read one receipt again with AI (estimate first with estimate_only); failures leave it unchanged."""
     from src.ai.client import AIError, BudgetExceeded
     from src.mail.fetch import reread
@@ -1429,7 +1431,7 @@ def reread_receipt(receipt_id: str, req: AIRequestOptions, plan_id: Optional[str
 def spending_report(
     plan_id: Optional[str] = None, group: str = "category", q: Optional[str] = None,
     date_from: Optional[str] = Query(None, alias="from"), date_to: Optional[str] = Query(None, alias="to"),
-    db: Session = Depends(get_db), _user: str = Depends(verify_token),
+    db: Session = Depends(get_db), _user: str = Depends(require_admin),
 ):
     """Spending from receipt items by category, merchant or item, per month; local only, no AI call."""
     from src.receipts.spending import report
@@ -1449,7 +1451,7 @@ class CategorizeItemsRequest(BaseModel):
 
 @app.post("/receipts/categorize-items")
 def categorize_receipt_items(req: CategorizeItemsRequest, db: Session = Depends(get_db),
-                             _user: str = Depends(verify_token)):
+                             _user: str = Depends(require_admin)):
     """AI categories for uncategorized items of these receipts (one request per receipt, estimate first)."""
     from concurrent.futures import ThreadPoolExecutor
     from src.ai import categorize_items as ci
@@ -1502,7 +1504,7 @@ class CategorizeReceiptRequest(BaseModel):
 
 @app.post("/receipts/{receipt_id}/categorize-items")
 def categorize_one_receipt(receipt_id: str, req: CategorizeReceiptRequest, db: Session = Depends(get_db),
-                           _user: str = Depends(verify_token)):
+                           _user: str = Depends(require_admin)):
     """AI categories for one receipt's uncategorized and AI-categorized items (estimate first with estimate_only).
 
     With ``row_id`` (asked from a transaction), items covered by the row's category or split lines are sent too, so
@@ -1554,7 +1556,7 @@ class ItemCategory(BaseModel):
 
 @app.put("/receipts/{receipt_id}/items/{index}/category")
 def set_item_category(receipt_id: str, index: int, req: ItemCategory, plan_id: Optional[str] = None,
-                      db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+                      db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """The user's category for one receipt item; it wins over splits, the row, and any later AI request."""
     from src.receipts.review import items as receipt_items, own_items
     receipt = _receipt(db, receipt_id)
@@ -1586,8 +1588,8 @@ class TransferRouting(BaseModel):
 def route_transfer(
     row_id: str, req: TransferRouting,
     db: Session = Depends(get_db),
+    _user: str = Depends(require_admin),
     client: YnabClient = Depends(get_ynab_client),
-    _user: str = Depends(verify_token),
 ):
     """Choose (or clear) the account a repayment was paid from."""
     row = _owned_row(db, row_id)
@@ -1613,7 +1615,7 @@ class ReassignRequest(BaseModel):
     account_id: str
 
 @app.post("/import-batches/{batch_id}/reassign-account")
-def reassign_account(batch_id: str, req: ReassignRequest, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def reassign_account(batch_id: str, req: ReassignRequest, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Explicitly (re)assign the batch's target account; identities and predictions are recomputed."""
     batch = db.query(ImportBatch).filter(ImportBatch.id == batch_id).first()
     if not batch:
@@ -1650,7 +1652,7 @@ def reassign_account(batch_id: str, req: ReassignRequest, db: Session = Depends(
 
 
 @app.put("/rules/{rule_id}")
-def update_rule(rule_id: str, req: RuleCreate, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def update_rule(rule_id: str, req: RuleCreate, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Update an existing rule."""
     rule = db.query(Rule).filter(Rule.id == rule_id).first()
     if not rule:
@@ -1666,7 +1668,7 @@ def update_rule(rule_id: str, req: RuleCreate, db: Session = Depends(get_db), _u
 
 
 @app.delete("/rules/{rule_id}")
-def delete_rule(rule_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def delete_rule(rule_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """Delete a rule."""
     rule = db.query(Rule).filter(Rule.id == rule_id).first()
     if not rule:
@@ -1677,7 +1679,7 @@ def delete_rule(rule_id: str, db: Session = Depends(get_db), _user: str = Depend
 
 
 @app.get("/plans")
-def list_plans(db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def list_plans(db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """List all synced plans, ordered by transaction count (most data first)."""
     from sqlalchemy import func
     plans = (
@@ -1694,7 +1696,7 @@ def list_plans(db: Session = Depends(get_db), _user: str = Depends(verify_token)
 
 
 @app.get("/plans/{plan_id}/accounts")
-def list_accounts(plan_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def list_accounts(plan_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """List accounts for a plan."""
     accounts = db.query(Account).filter(Account.plan_id == plan_id).all()
     return [
@@ -1704,7 +1706,7 @@ def list_accounts(plan_id: str, db: Session = Depends(get_db), _user: str = Depe
 
 
 @app.get("/plans/{plan_id}/categories")
-def list_categories(plan_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def list_categories(plan_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """List category groups and categories for a plan."""
     groups = db.query(CategoryGroup).filter(CategoryGroup.plan_id == plan_id).all()
     return [
@@ -1726,7 +1728,7 @@ class NewCategoryRequest(BaseModel):
 
 @app.post("/plans/{plan_id}/categories")
 def create_plan_category(plan_id: str, req: NewCategoryRequest, response: Response, db: Session = Depends(get_db),
-                         client: YnabClient = Depends(get_ynab_client), _user: str = Depends(verify_token)):
+                         _user: str = Depends(require_admin), client: YnabClient = Depends(get_ynab_client)):
     """Create a category in YNAB right away and store it under YNAB's ID; an existing name is returned instead."""
     import httpx
     from src.categories import CategoryError, create_category
@@ -1758,7 +1760,7 @@ def create_plan_category(plan_id: str, req: NewCategoryRequest, response: Respon
 
 
 @app.get("/plans/{plan_id}/payees")
-def list_payees(plan_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def list_payees(plan_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """List payees for a plan."""
     payees = db.query(Payee).filter(
         Payee.plan_id == plan_id, Payee.deleted == False
@@ -1791,8 +1793,8 @@ class WriteBackRequest(BaseModel):
 def write_back(
     req: WriteBackRequest,
     db: Session = Depends(get_db),
+    _user: str = Depends(require_admin),
     client: YnabClient = Depends(get_ynab_client),
-    _user: str = Depends(verify_token),
 ):
     """Push persisted import rows to YNAB (FR-9). Amount, date, account and identity come from the server."""
     plan = db.query(Plan).filter(Plan.id == req.plan_id).first()
@@ -1861,7 +1863,7 @@ def write_back(
 # ---------------------------------------------------------------------------
 
 @app.post("/detect-transfer")
-def detect_transfer_endpoint(memo: str, source_category: str = "", payee: str = "", amount: float = 0.0, _user: str = Depends(verify_token)):
+def detect_transfer_endpoint(memo: str, source_category: str = "", payee: str = "", amount: float = 0.0, _user: str = Depends(require_admin)):
     """Detect if a transaction is likely a transfer (FR-11)."""
     result = detect_transfer(memo, source_category, payee, amount)
     return {
@@ -1872,7 +1874,7 @@ def detect_transfer_endpoint(memo: str, source_category: str = "", payee: str = 
 
 
 @app.get("/metrics")
-def get_metrics(plan_id: str, db: Session = Depends(get_db), _user: str = Depends(verify_token)):
+def get_metrics(plan_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
     """FR-14: User-facing operational metrics."""
     plan = db.query(Plan).filter(Plan.id == plan_id).first()
     if not plan:
@@ -1913,7 +1915,7 @@ class ExportRequest(BaseModel):
     export_type: str = "ynab"  # "ynab" | "review" | "unresolved" | "audit"
 
 @app.post("/export")
-def export_csv(req: ExportRequest, _user: str = Depends(verify_token)):
+def export_csv(req: ExportRequest, _user: str = Depends(require_admin)):
     """FR-10.1: Generate various export artifacts."""
     import json
 

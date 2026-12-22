@@ -1,24 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
+import { fetchMetrics } from '../api/client';
 import {
   BarChart3, Database, Zap, Users, Tag, Layers,
 } from 'lucide-react';
-
-interface MetricsData {
-  plan_name: string;
-  total_transactions: number;
-  total_rules: number;
-  total_accounts: number;
-  total_categories: number;
-  total_payees: number;
-  training_set_size: number;
-  top_categories: { name: string; count: number }[];
-}
-
-async function fetchMetrics(planId: string): Promise<MetricsData> {
-  const res = await fetch(`/api/metrics?plan_id=${planId}`);
-  if (!res.ok) throw new Error('Failed to load metrics');
-  return res.json();
-}
 
 interface Props {
   planId: string;
