@@ -1,4 +1,4 @@
-"""Shared fixtures for end-to-end import tests (isolated DB, mocked YNAB)."""
+"""Shared fixtures: isolated DB and mocked YNAB for end-to-end import tests; authentication off by default."""
 import json
 import os
 
@@ -110,8 +110,18 @@ class Env:
 def no_local_mail_or_ai_settings(monkeypatch):
     """backend/.env is loaded on import; its real Bridge and AI settings must never reach a test."""
     for key in list(os.environ):
-        if key.startswith(("BRIDGE_", "AI_", "ANTHROPIC_", "SETTINGS_ENCRYPTION_")):
+        if key.startswith(("BRIDGE_", "AI_", "ANTHROPIC_", "SETTINGS_ENCRYPTION_", "ADMIN_", "AUTH_REQUIRED")):
             monkeypatch.delenv(key)
+
+
+@pytest.fixture(autouse=True)
+def auth_disabled_by_default(monkeypatch):
+    """backend/.env may hold sign-in credentials; every test starts with authentication off unless it turns it on."""
+    from src import auth
+    monkeypatch.setattr(auth, "_config", auth.AuthConfig())
+    auth.reset_client_limits()
+    yield
+    auth.reset_client_limits()
 
 
 @pytest.fixture()

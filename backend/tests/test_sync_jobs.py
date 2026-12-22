@@ -8,7 +8,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from src import sync_jobs
-from src.auth import verify_token
+from src.auth import require_admin
 from src.database import get_db
 from src.main import app, get_ynab_client
 from src.models import Base, Plan, SyncJob
@@ -89,7 +89,7 @@ def test_api_responds_with_job_before_sync_runs(setup, monkeypatch):
     from fastapi import BackgroundTasks
     monkeypatch.setattr(BackgroundTasks, 'add_task', lambda self, fn, *args: queued.append((fn, args)))
     app.dependency_overrides[get_db] = lambda: db
-    app.dependency_overrides[verify_token] = lambda: 'admin'
+    app.dependency_overrides[require_admin] = lambda: 'admin'
     app.dependency_overrides[get_ynab_client] = lambda: Mock(api_key='test-key')
     try:
         client = TestClient(app)

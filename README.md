@@ -49,55 +49,36 @@ pnpm run dev
 
 The frontend application will be available at `http://localhost:5173`.
 
-## Deploy: GitHub Pages + Render + Supabase
+## Sign-in
 
-The hosted app uses one shared database and allows one Supabase Auth user.
+Sign-in is built in: one admin account with a password and a 6-digit one-time code from an authenticator app (for example Proton Pass). There is no sign-up page; the credentials live only in the backend's environment.
 
-1. Create a Supabase project. In Authentication, create your user with an email
-   and password, confirm the email, and disable public signups. Copy the user's
-   UUID for `ADMIN_USER_ID`. Copy the project URL and public anon/publishable key
-   from the project's API settings.
-2. In Supabase's Connect dialog, obtain the PostgreSQL **session pooler** connection
-   string (IPv4 compatible). URL-encode special characters in the password and
-   append `?sslmode=require`. This is `DATABASE_URL`; it is a backend secret.
-   The app connects directly with SQLAlchemy, so use a dedicated Supabase project.
-3. In Render, create a Blueprint from this GitHub repository using `render.yaml`.
-   Enter `DATABASE_URL`, `YNAB_API_KEY`, `SUPABASE_URL`, `ADMIN_USER_ID`, and
-   `ALLOWED_ORIGINS=https://YOUR_GITHUB_USERNAME.github.io` (origin only, no
-   `/ynab-flow` path or trailing slash). The Blueprint pins Python 3.12, installs
-   dependencies, runs `alembic upgrade head`, then binds Uvicorn to Render's port.
-   For a legacy HS256 Supabase project, also add `SUPABASE_JWT_SECRET` in Render;
-   current ES256/RS256 projects use public signing keys automatically.
-   To enter the Claude API key in the app (Settings → AI) instead of in Render,
-   also set `SETTINGS_ENCRYPTION_KEY`, generated with
-   `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
-   The key is stored encrypted in the database; keep the secret, or a saved key
-   must be entered again.
-4. In GitHub repository Settings → Secrets and variables → Actions, add:
-   - `VITE_API_URL`: your Render service URL, e.g. `https://ynab-flow.onrender.com`
-   - `VITE_SUPABASE_URL`: the same Supabase project URL
-   - `VITE_SUPABASE_ANON_KEY`: the public anon or publishable key
-   Never put the YNAB key, database password, JWT secret, or service-role key in
-   a `VITE_` variable; frontend configuration is public.
-5. In GitHub Settings → Pages, select **GitHub Actions** as the source. Run
-   **Deploy Frontend to GitHub Pages** from Actions (or push to `main`). The
-   workflow uses `/ynab-flow/`; adjust `VITE_BASE_PATH` there if the repository
-   name differs or you use a custom domain. Configuration changes require a new
-   build. Set Supabase Auth's Site URL to your complete Pages URL.
-6. Verify Render's `/health` returns `{"status":"ok"}` and `/plans` without a
-   token returns 401. Open Pages, sign in, click **Sync Budgets**, select a plan,
-   and sync its history. Import a small CSV and reload to verify persistence.
-   Test a non-admin account: API requests should return 403. Pushing approved
-   transactions writes to YNAB, so only do that when ready.
+- **Local development needs nothing.** With none of the settings below, every API route is open and the app shows no sign-in form.
+- **To turn it on**, generate the credentials:
 
-Render's free service can sleep and lose local files on restart. PostgreSQL keeps
-import/review data; ML models are rebuilt from synced history at startup, or via
-**Train** in Settings after the initial history sync. A paid service may be useful
-for predictable startup times. No local SQLite database is uploaded automatically;
-sync YNAB history in the hosted app and recreate any local custom rules.
+  ```bash
+  cd backend && source venv/bin/activate
+  python -m src.auth_setup
+  ```
 
-For a local production build, copy `frontend/.env.example` to
-`frontend/.env.local` and fill in the three `VITE_` connection values, then run
-`pnpm run build`. Production builds fail if any are missing. `pnpm run dev` still
-supports local development without Supabase. For a new local backend database,
-run `alembic upgrade head` before starting the API.
+  The helper asks for a username and a password (twice), shows a new secret and an `otpauth://` setup link for the authenticator, checks one code from it, and prints `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH` and `ADMIN_TOTP_SECRET`. Save the password and the secret in your password manager, and put the three lines in `backend/.env` or the server's environment. Keep the single quotes, because the hash contains `$` characters; in Coolify, mark the variable as literal. Setting any of the three turns sign-in on, and the backend refuses to start until all three are valid. On a server, also set `AUTH_REQUIRED=true`, so that missing credentials stop the backend instead of leaving it open.
+- **Sessions** are kept by the server and sent as an HttpOnly, Secure, SameSite=Strict cookie, so the frontend and the API must share one origin. A session ends on sign-out, after 7 days without use, or 30 days after sign-in.
+- **Limits:** 5 failed sign-ins from one address within 15 minutes block that address for 15 minutes. 5 sign-ins within an hour with the right password but a wrong code suspend every sign-in for an hour, and each is logged as a warning: if that was not you, replace the credentials.
+- **Origins:** with sign-in on, requests that change data (POST, PUT, PATCH, DELETE) must carry an `Origin` header, or failing that a `Referer`, from `ALLOWED_ORIGINS`. Browsers do this on their own; scripts calling the API must set the header.
+- **Recovery** (lost authenticator, leaked password): run the helper again and replace the three values. Every existing session ends.
+
+## Hosting
+
+Hosting is moving to one container that serves the frontend and the API from the same origin (OpenSpec change `deploy-to-coolify`). The earlier GitHub Pages + Render + Supabase setup no longer works: its Supabase sign-in is gone, and the session cookie needs a single origin. `render.yaml` and the Pages workflow stay until that change removes them.
+
+A hosted backend needs:
+
+- `DATABASE_URL` (PostgreSQL) and `YNAB_API_KEY`;
+- `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`, `ADMIN_TOTP_SECRET` and `AUTH_REQUIRED=true` (see Sign-in);
+- `ALLOWED_ORIGINS` set to the app's origin, without a path or trailing slash;
+- optionally `SETTINGS_ENCRYPTION_KEY`, to enter the Claude API key in the app (Settings → AI) instead of the environment. Generate it with
+  `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and keep it, or a saved key must be entered again.
+
+Run `alembic upgrade head` before starting the API. ML models are rebuilt from synced history at startup, or with **Train** in Settings after the first history sync.
+
+For a local production build, set `VITE_API_URL` (see `frontend/.env.example`) and run `pnpm run build`; production builds fail without it.

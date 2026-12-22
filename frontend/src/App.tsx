@@ -4,7 +4,7 @@ import {
   Workflow, RefreshCw, Loader2, ArrowLeft, Download, Upload as UploadIcon,
   CheckCircle, AlertCircle, XCircle, Settings, BarChart3, LogOut, Trash2, Receipt,
 } from 'lucide-react';
-import { fetchPlans, uploadCSV, syncBudgets, syncPlanData, fetchAccounts, fetchCategories, fetchPayees, writeBack, createRule, reclassify, fetchActiveBatch, updateImportRows, completeBatch, discardBatch, reconcileBatch, resolveRow, routeTransfer, reassignAccount } from './api/client';
+import { fetchSession, logout, onUnauthorized, fetchPlans, uploadCSV, syncBudgets, syncPlanData, fetchAccounts, fetchCategories, fetchPayees, writeBack, createRule, reclassify, fetchActiveBatch, updateImportRows, completeBatch, discardBatch, reconcileBatch, resolveRow, routeTransfer, reassignAccount } from './api/client';
 import type { Plan, ImportRowData, Account, CategoryGroup, PayeeItem, WriteBackResponse, BatchContext, ResolveAction } from './api/client';
 import { handledRowIds, removeHandled, canCompleteBatch, describeImport, SOURCE_LABELS } from './lib/importFlow';
 import ResolutionPanel from './components/ResolutionPanel';
@@ -18,8 +18,6 @@ import SettingsPage from './components/SettingsPage';
 import MetricsDashboard from './components/MetricsDashboard';
 import ReceiptsPage from './components/ReceiptsPage';
 import LoginPage from './components/LoginPage';
-import { supabase } from './lib/supabase';
-import type { Session } from '@supabase/supabase-js';
 
 const queryClient = new QueryClient();
 
@@ -809,29 +807,34 @@ function AppContent({ onLogout }: { onLogout?: () => void }) {
   );
 }
 
+type AuthState =
+  | { status: 'loading' }
+  | { status: 'signed-out' }
+  | { status: 'signed-in'; authEnabled: boolean };
+
 export default function App() {
-  const [session, setSession] = useState<Session | null>(null);
-  const [authLoading, setAuthLoading] = useState(!!supabase);
+  const [auth, setAuth] = useState<AuthState>({ status: 'loading' });
 
   useEffect(() => {
-    // No Supabase configured (local dev): skip auth; authLoading already starts false
-    if (!supabase) return;
-
-    supabase.auth.getSession().then(({ data: { session: s } }) => {
-      setSession(s);
-      setAuthLoading(false);
+    // Any 401 means the session is gone: drop every cached response and show the sign-in form.
+    onUnauthorized(() => {
+      queryClient.clear();
+      setAuth({ status: 'signed-out' });
     });
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, s) => {
-      if (!s) queryClient.clear();
-      setSession(s);
-      setAuthLoading(false);
-    });
-
-    return () => subscription.unsubscribe();
+    fetchSession()
+      .then((s) => setAuth(s.authenticated ? { status: 'signed-in', authEnabled: s.auth_enabled } : { status: 'signed-out' }))
+      // Backend unreachable: open the app, whose requests report the error (a 401 still brings the form back).
+      .catch(() => setAuth({ status: 'signed-in', authEnabled: false }));
+    return () => onUnauthorized(null);
   }, []);
 
-  if (authLoading) {
+  const signOut = useCallback(async () => {
+    await logout().catch(() => undefined);
+    queryClient.clear();
+    setAuth({ status: 'signed-out' });
+  }, []);
+
+  if (auth.status === 'loading') {
     return (
       <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-base)' }}>
         <Loader2 size={32} className="loading-pulse" style={{ color: 'var(--accent)' }} />
@@ -839,14 +842,13 @@ export default function App() {
     );
   }
 
-  // Require auth when Supabase is configured
-  if (supabase && !session) {
-    return <LoginPage onLogin={() => {}} />;
+  if (auth.status === 'signed-out') {
+    return <LoginPage onLogin={() => setAuth({ status: 'signed-in', authEnabled: true })} />;
   }
 
   return (
     <QueryClientProvider client={queryClient}>
-      <AppContent onLogout={supabase ? () => { supabase!.auth.signOut(); } : undefined} />
+      <AppContent onLogout={auth.authEnabled ? signOut : undefined} />
     </QueryClientProvider>
   );
 }

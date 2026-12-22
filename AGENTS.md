@@ -21,14 +21,16 @@ Both servers must run simultaneously during local development. DB migrations: Al
 
 ## Deployment
 
-- Hosted setup: GitHub Pages frontend, Render backend, Supabase PostgreSQL and Auth. See `README.md` for setup steps and `render.yaml` for backend configuration.
-- Render runs migrations before starting Uvicorn. Hosted authentication requires `SUPABASE_URL`, `ADMIN_USER_ID`, and `AUTH_REQUIRED=true` (also enforced automatically on Render). Access is limited to the configured admin user. Legacy HS256 signing additionally requires `SUPABASE_JWT_SECRET`.
-- Set `ALLOWED_ORIGINS` to the frontend origin, without a path or trailing slash.
-- Production frontend builds require `VITE_API_URL`, `VITE_SUPABASE_URL`, and `VITE_SUPABASE_ANON_KEY`. The last value is a public anon/publishable key. Never expose backend secrets through `VITE_` variables.
+- Hosting is moving to one container that serves the frontend and the API from the same origin (OpenSpec change `deploy-to-coolify`). The old GitHub Pages + Render setup (`render.yaml`, `.github/workflows/deploy-frontend.yml`) can no longer sign in and stays only until that change removes it.
+- Sign-in is built in (`src/auth.py`, capability `admin-authentication`): one admin, password + TOTP, server-side sessions in the `__Host-ynab_session` cookie. Credentials come only from `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH` and `ADMIN_TOTP_SECRET`, generated with `python -m src.auth_setup`. Any of them, or `AUTH_REQUIRED=true`, turns sign-in on, and the backend then refuses to start until all three are valid. Hosted backends set `AUTH_REQUIRED=true`.
+- Every API route except `/health` and `/auth/*` takes `_user: str = Depends(require_admin)`, placed before any other dependency that does work (such as `get_ynab_client`). `tests/test_auth.py` walks all routes and fails if one answers without a session.
+- With sign-in on, POST/PUT/PATCH/DELETE must come from an origin in `ALLOWED_ORIGINS` (origin only, no path or trailing slash); scripts must send `Origin`.
+- Tests start with sign-in off (`tests/conftest.py`); `tests/test_auth.py` shows how to turn it on with a low-cost hash and a frozen clock. Never use real credentials in tests.
+- Production frontend builds require `VITE_API_URL`. Never expose backend secrets through `VITE_` variables.
 - `VITE_BASE_PATH` sets the frontend base path; the Pages workflow uses `/ynab-flow/` and deploys on pushes to `main` or manual dispatch.
-- Local development can run without Supabase authentication. Environment examples are in `backend/.env.example` and `frontend/.env.example`.
-- For build checks without hosted services, supply placeholder connection values; this verifies compilation, not live connectivity:
-  `VITE_API_URL=https://api.example.com VITE_SUPABASE_URL=https://test.supabase.co VITE_SUPABASE_ANON_KEY=test-public-key VITE_BASE_PATH=/ynab-flow/ pnpm run build`
+- Local development runs without sign-in. Environment examples are in `backend/.env.example` and `frontend/.env.example`.
+- For build checks without hosted services, supply a placeholder API URL; this verifies compilation, not live connectivity:
+  `VITE_API_URL=https://api.example.com VITE_BASE_PATH=/ynab-flow/ pnpm run build`
 
 ## Architecture
 

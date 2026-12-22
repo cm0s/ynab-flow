@@ -16,10 +16,6 @@ services:
         sync: false
       - key: YNAB_API_KEY
         sync: false
-      - key: SUPABASE_URL
-        sync: false
-      - key: ADMIN_USER_ID
-        sync: false
       - key: ALLOWED_ORIGINS
         sync: false
       - key: SETTINGS_ENCRYPTION_KEY

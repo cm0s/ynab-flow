@@ -318,6 +318,18 @@ class AppSetting(Base):
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class AuthSession(Base):
+    """A signed-in browser session (``src/auth.py``). ``id`` is the SHA-256 of the cookie value, which is never stored."""
+    __tablename__ = 'auth_sessions'
+
+    id = Column(String(64), primary_key=True)
+    created_at = Column(DateTime, nullable=False)
+    last_seen_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False)          # absolute limit: created_at + 30 days
+    credential_fingerprint = Column(String(64), nullable=False)
+    user_agent = Column(String(200), nullable=False, default="")
+
+
 class ReceiptAIJob(Base):
     """One background run reading many receipts with AI; each receipt is saved as soon as it is read."""
     __tablename__ = 'receipt_ai_jobs'

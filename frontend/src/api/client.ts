@@ -1,28 +1,54 @@
-/** API client — uses Vite proxy in dev, direct URL in production */
+/** API client — uses the Vite proxy in dev. The browser sends the session cookie; no token is held here. */
 
-import { supabase } from '../lib/supabase';
 import type { SplitLineData } from '../lib/splits';
 
 const BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
 
-async function getAuthHeaders(): Promise<Record<string, string>> {
-  if (!supabase) return {};
-  const { data: { session } } = await supabase.auth.getSession();
-  if (!session?.access_token) return {};
-  return { Authorization: `Bearer ${session.access_token}` };
+/** Called whenever the API answers 401 (no session, or it expired). Registered by App. */
+let unauthorizedHandler: (() => void) | null = null;
+
+export function onUnauthorized(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const authHeaders = await getAuthHeaders();
   const res = await fetch(`${BASE}${path}`, {
     ...init,
-    headers: { 'Content-Type': 'application/json', ...authHeaders, ...init?.headers },
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', ...init?.headers },
   });
   if (!res.ok) {
+    if (res.status === 401) unauthorizedHandler?.();
     const body = await res.json().catch(() => ({}));
     throw new Error(body.detail || `API error ${res.status}`);
   }
   return res.json();
+}
+
+/* ---- Sign-in ---- */
+export interface SessionStatus {
+  auth_enabled: boolean;
+  authenticated: boolean;
+}
+
+export const fetchSession = () => request<SessionStatus>('/auth/session');
+
+/** Throws with the server's message ("Invalid username, password or code", "Too many attempts, …"). */
+export async function login(username: string, password: string, code: string): Promise<void> {
+  const res = await fetch(`${BASE}/auth/login`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password, code }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : `Sign-in failed (error ${res.status})`);
+  }
+}
+
+export async function logout(): Promise<void> {
+  await fetch(`${BASE}/auth/logout`, { method: 'POST', credentials: 'same-origin' });
 }
 
 /* ---- Plans ---- */
@@ -33,6 +59,21 @@ export interface Plan {
 }
 
 export const fetchPlans = () => request<Plan[]>('/plans');
+
+/* ---- Metrics ---- */
+export interface MetricsData {
+  plan_name: string;
+  total_transactions: number;
+  total_rules: number;
+  total_accounts: number;
+  total_categories: number;
+  total_payees: number;
+  training_set_size: number;
+  top_categories: { name: string; count: number }[];
+}
+
+export const fetchMetrics = (planId: string) =>
+  request<MetricsData>(`/metrics?plan_id=${encodeURIComponent(planId)}`);
 
 /* ---- Upload CSV ---- */
 export interface PredictionRow {
@@ -168,13 +209,13 @@ export interface UploadResult extends Partial<BatchContext> {
 export async function uploadCSV(planId: string, accountId: string, file: File): Promise<UploadResult> {
   const form = new FormData();
   form.append('file', file);
-  const authHeaders = await getAuthHeaders();
   const res = await fetch(`${BASE}/upload-csv?plan_id=${planId}&account_id=${encodeURIComponent(accountId)}`, {
     method: 'POST',
     body: form,
-    headers: authHeaders,
+    credentials: 'same-origin',
   });
   if (!res.ok) {
+    if (res.status === 401) unauthorizedHandler?.();
     const body = await res.json().catch(() => ({}));
     throw new Error(typeof body.detail === 'string' ? body.detail : `Upload error ${res.status}`);
   }

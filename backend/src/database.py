@@ -4,7 +4,7 @@ from sqlalchemy.orm import sessionmaker
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///ynab_flow.db")
 
-# Fix for SQLAlchemy 2.x: Render/Supabase may provide postgres:// but SQLAlchemy requires postgresql://
+# Fix for SQLAlchemy 2.x: some hosts provide postgres:// but SQLAlchemy requires postgresql://
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 

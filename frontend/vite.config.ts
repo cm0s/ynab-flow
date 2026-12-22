@@ -5,9 +5,8 @@ import react from '@vitejs/plugin-react'
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   if (mode === 'production') {
-    for (const key of ['VITE_API_URL', 'VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY']) {
-      if (!env[key]?.trim()) throw new Error(`Missing production configuration: ${key}`)
-    }
+    // Until deploy-to-coolify serves the frontend and the API from one origin
+    if (!env.VITE_API_URL?.trim()) throw new Error('Missing production configuration: VITE_API_URL')
   }
   return {
     base: env.VITE_BASE_PATH || '/',
