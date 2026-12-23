@@ -89,6 +89,14 @@ Project `ynab`, environment `production`, following `add-an-app.md`.
 - persistent storage `ynab-models` at `/app/models`, the `MODEL_DIR` inside the image;
 - a file mount `/app/bridge/cert.pem` with Bridge's public certificate (D5).
 
+Task 6.5 created it:
+- UUID `uue9pmzrogpf3s3qo15vllsy`;
+- Docker volume `uue9pmzrogpf3s3qo15vllsy-ynab-models`;
+- the domain set to **Noindex**, so Traefik adds `X-Robots-Tag: noindex, nofollow`;
+- a health-check start period of 30 seconds, because migrations run before Uvicorn starts.
+
+Its first deployment migrated the empty database to head and wrote no rows. The startup checks write nothing when there is no plan and no model file, which keeps the target empty for the copy (D6).
+
 Its environment:
 
 | Kind | Variables |
@@ -140,6 +148,13 @@ The entrypoint has two modes:
 4. The owner enters those four values in the app's environment, then starts the resource.
 
 The public `cert.pem`, printed by the image's `cert` mode (Bridge v3 keeps it in its vault), goes into the app's file mount. Its private key never leaves the Bridge container. The app keeps pinning it as it does today: `check_hostname=False`, with that file as the only trusted CA. That is why the hostname in `BRIDGE_IMAP_HOST` does not need to match the certificate.
+
+Task 6.3 checked this from the app image on the `coolify` network. The certificate exported then:
+- has subject `CN=127.0.0.1`;
+- is valid until 18 December 2046;
+- has SHA-256 fingerprint `34:07:C4:96:68:E2:77:6E:E9:81:80:E0:74:B5:57:68:55:A5:DA:29:1E:3C:9F:8B:E6:2F:4C:D5:8E:96:F4:0B`.
+
+STARTTLS to `ynab-proton-bridge:11143` gave TLS 1.3 when that certificate was the only trusted one. With the system CAs only, it was refused (`CERTIFICATE_VERIFY_FAILED`).
 
 The vault key sits in `pass`, in the same volume as the vault. That protects nothing at rest, so the protection is the server's: root only, and Hetzner backups behind 2FA. See Risks.
 
