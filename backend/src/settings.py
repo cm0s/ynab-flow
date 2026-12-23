@@ -21,7 +21,7 @@ STORED_KEY, STORED_MODEL, STORED_EXTRACTION_MODEL = "anthropic_api_key", "ai_mod
 STORED_ITEMS_MODEL = "ai_items_model"
 DEFAULT_ITEMS_MODEL = "claude-sonnet-5-5"   # item categorization is a judgment call; cost per receipt stays tiny
 SAME_AS_SUGGESTIONS = "same"                # stored or env value: use the suggestions model
-NO_KEY_REASON = "AI is off: add an API key in Settings, or set ANTHROPIC_API_KEY in backend/.env."
+NO_KEY_REASON = "AI is off: add an API key in Settings, or set ANTHROPIC_API_KEY in the server's environment."
 UNREADABLE_KEY_REASON = ("AI is off: the API key saved in Settings can no longer be read (SETTINGS_ENCRYPTION_KEY "
                          "changed or is missing). Enter the key again in Settings.")
 
@@ -232,7 +232,7 @@ def env_key(label: str) -> str:
 def receipts_feature(s: Settings) -> dict:
     if not s.mailboxes:
         return {"enabled": False, "reason": "No mailbox configured. Set BRIDGE_MAILBOXES and the per-mailbox "
-                                            "BRIDGE_<LABEL>_USER / BRIDGE_<LABEL>_PASSWORD in backend/.env."}
+                                            "BRIDGE_<LABEL>_USER / BRIDGE_<LABEL>_PASSWORD in the server's environment."}
     incomplete = [m.label for m in s.mailboxes if not m.complete]
     if incomplete:
         names = ", ".join(f"BRIDGE_{env_key(label)}_USER/PASSWORD" for label in incomplete)
@@ -245,9 +245,9 @@ def receipts_feature(s: Settings) -> dict:
             return {"enabled": False, "reason": "BRIDGE_CERT_PATH does not point to a readable certificate file."}
         tls = "Bridge certificate verified against BRIDGE_CERT_PATH."
     elif s.bridge_is_loopback:
-        tls = "Bridge certificate not verified (allowed only because Bridge runs on this computer)."
+        tls = "Bridge certificate not verified (allowed only because Bridge runs on the same machine as the app)."
     else:
-        return {"enabled": False, "reason": "Bridge is not on this computer: set BRIDGE_CERT_PATH so its "
+        return {"enabled": False, "reason": "Bridge runs on another machine: set BRIDGE_CERT_PATH so its "
                                             "certificate can be verified."}
     window = (f"Only messages from the last {s.fetch_since_days} days are read." if s.fetch_since_days
               else "All messages are read (BRIDGE_FETCH_SINCE_DAYS=0).")

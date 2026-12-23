@@ -27,8 +27,9 @@ export default function MailboxSettings({ onFetched }: { onFetched?: () => void 
         <Mail size={18} color="var(--accent)" /> Receipts from Proton Mail
       </h3>
       <p style={{ marginBottom: 12, fontSize: '0.85rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-        Reads receipts from Proton Mail Bridge on this computer. Access is read-only: messages are never
-        moved, deleted or marked as read. Mailboxes are configured in <code>backend/.env</code>.
+        Reads receipts from Proton Mail Bridge. Access is read-only: messages are never moved, deleted or
+        marked as read. Mailboxes are set in the server's environment variables (<code>backend/.env</code> when
+        the app runs locally).
       </p>
       {status.isError && (
         <p style={{ color: 'var(--danger)', fontSize: '0.85rem' }}>{(status.error as Error).message}</p>

@@ -187,6 +187,7 @@ Tests run it SQLite to SQLite for the logic, with a stubbed column check for the
 2. **Connection:** the copy runs on the laptop through an SSH tunnel to the server's loopback port 5432, as the `ynab` role.
 3. **Password:** it comes from a mode-600 file that the owner fills in. The command reads it from there, and the file is deleted afterwards (the same pattern as `scripts/verify/ci-path.sh`).
 4. **Models:** `backend/models` is copied into the `ynab-models` volume before the app starts: `tar` over SSH into a one-off container of the app image that mounts the volume, unpacks the files as they are (any version directories and `ACTIVE` included; today only the `legacy` files) and gives them to the app user. Started without them, the app would retrain the active version from history.
+5. **First receipt fetch on the server** (task 7.4): the server's Bridge numbers messages afresh, so both folders got a new UIDVALIDITY. Each cursor started over and rescanned the last 60 days: 1,959 messages, of which 1,539 were already stored (matched by content hash; their sources moved to the new numbers by Message-ID), and 420 new, all dated from 12 December, the last fetch on the laptop (56 receipts, 364 not receipts). No Message-ID ended up under two receipts. Older sources keep the laptop's numbers; reading one again finds it by Message-ID.
 
 ### D8. CI workflow
 `.github/workflows/deploy.yml` runs on every push, to any branch, and on manual dispatch. Only `main` gets past the tests: other branches run the `test` job alone. Runs are grouped per branch. On `main` they queue, so deployments never overlap; on other branches a newer push cancels the older run.
@@ -239,6 +240,7 @@ regalek-infra gets its own pull request for the inventory and the runbook.
   → The version is pinned in `deploy/bridge/`. To update, change the tag and commit, let `bridge-image.yml` build, then redeploy the resource. The sign-in survives in the volume. The procedure goes in the inventory notes.
 - **[Bridge's local cache grows with the mailboxes.]** Bridge v3 stores message data for every synced account.
   → Check the volume size after the first sync (task 6.4). The disk is 80 GB, and Coolify warns at 80% use.
+  → Task 6.4, after the first sync of both accounts (finished 2026-12-23 17:03 UTC): the volume holds 14 GB, nearly all of it Bridge's message store (`gluon`), and the server disk is at 24 of 75 GB (33%). Bridge's own logs stay small: it starts a new file at 5 MB and, at each new file, deletes old ones to keep all logs near 200 MB, the running session included (`internal/logging/pruning.go` in v3.27.3); they were at 49 MB.
 - **[PostgreSQL behaves differently from SQLite]** (string limits, case-sensitive comparisons, ordering).
   → The copy's checks catch the stored values. The rehearsal (task 3) runs the real image against PostgreSQL 18 with the copied data and goes through the main screens before the server is touched.
 - **[Memory: model training, Bridge and PostgreSQL on 8 GB.]**

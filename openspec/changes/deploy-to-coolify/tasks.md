@@ -101,7 +101,7 @@
   - start the resource.
 
   Verify that the container runs, that its log shows both accounts connected, and that port 11143 answers from the `coolify` network.
-- [ ] 6.4 After Bridge's first sync, record the `ynab-bridge` volume size and the server's disk use. Verify that disk use stays below 70%.
+- [x] 6.4 After Bridge's first sync, record the `ynab-bridge` volume size and the server's disk use. Verify that disk use stays below 70%.
 - [x] 6.5 Create the `ynab` app resource (design D3): image, port, domain, health check `/api/health`, volume `ynab-models` at `/app/models`, and the file mount with Bridge's `cert.pem`. I add the plain settings; the owner adds the secret values. Start the first deployment from the dashboard. Verify:
   - `/api/health` reports the `main` commit;
   - the runbook's step 9 HTTPS checks pass (HTTP/2, redirect, Let's Encrypt, running digest equals `:production`);
@@ -110,13 +110,13 @@
 
 ## 7. Cutover
 
-- [ ] 7.1 Stop the app. Open the SSH tunnel. The owner fills the mode-600 file. Run the copy (design D7). Verify that every table's count matches the local database, then `shred -u` the file and close the tunnel.
-- [ ] 7.2 Copy `backend/models` into the `ynab-models` volume. Verify with `ls` in the started container that the files match the local folder (today: the `legacy` version's `payee_model.joblib` and `category_model.joblib`, with no `ACTIVE` file; the rejected versions keep no files). Verify also that the app reports the same active model version as locally, and that its log shows no retraining at startup.
-- [ ] 7.3 Start the app. The owner signs in, then once enters a wrong code on purpose. Verify:
+- [x] 7.1 Stop the app. Open the SSH tunnel. The owner fills the mode-600 file. Run the copy (design D7). Verify that every table's count matches the local database, then `shred -u` the file and close the tunnel.
+- [x] 7.2 Copy `backend/models` into the `ynab-models` volume. Verify with `ls` in the started container that the files match the local folder (today: the `legacy` version's `payee_model.joblib` and `category_model.joblib`, with no `ACTIVE` file; the rejected versions keep no files). Verify also that the app reports the same active model version as locally, and that its log shows no retraining at startup.
+- [x] 7.3 Start the app. The owner signs in, then once enters a wrong code on purpose. Verify:
   - the transaction, receipt and import-batch counts shown match the local app;
   - the spending views open;
   - the warning in the log shows the owner's public address, not Traefik's.
-- [ ] 7.4 The owner fetches receipts in the hosted app. Verify:
+- [x] 7.4 The owner fetches receipts in the hosted app. Verify:
   - both mailboxes are read and the status reports Bridge's certificate as verified;
   - only messages not already stored are added: the receipt count rises by at most the number of new receipt mails.
 - [ ] 7.5 Predict a classification on an import row, then start one model training on the server while watching `docker stats`. Verify that the predictions work, that training completes and its version becomes active, and record peak memory in the inventory notes.

@@ -45,8 +45,8 @@ export default function AISettings() {
       <p style={{ marginBottom: 12, fontSize: '0.85rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
         Claude suggests payees, categories and splits for rows that rules and history cannot settle, and reads
         receipts. It runs only when you ask, never overrides your edits, rules or confident history, and its
-        suggestions always need review. A key or model saved here takes precedence over <code>backend/.env</code>;
-        the monthly budget is set there.
+        suggestions always need review. A key or model saved here takes precedence over the server's environment
+        variables (<code>backend/.env</code> when the app runs locally); the monthly budget is set there.
       </p>
       {settings.isError && <p style={{ color: 'var(--danger)', fontSize: '0.85rem' }}>{(settings.error as Error).message}</p>}
       {data && (
@@ -90,7 +90,7 @@ function KeyForm({ data, onSaved }: { data: AISettingsView; onSaved: (view: AISe
       </div>
       <p style={{ ...hint, marginBottom: 6 }}>
         {status.set
-          ? <>Set · ends in …{status.last4} · from {status.source === 'app' ? 'this app' : <code>backend/.env</code>}</>
+          ? <>Set · ends in …{status.last4} · from {status.source === 'app' ? 'this app' : "the server's settings"}</>
           : 'No key: AI is off.'}
       </p>
       {status.state === 'unreadable' && (
@@ -134,12 +134,12 @@ function ModelsForm({ data, onSaved }: { data: AISettingsView; onSaved: (view: A
   const savedItems = data.items_model_source === 'app' ? data.ai_items_model : data.items_model_source === 'app-same' ? SAME : null;
   const changed = chosenId(suggest) !== savedSuggest || chosenId(read) !== savedRead || chosenId(items) !== savedItems;
   const fallback = data.fallback;
-  const suggestDefault = `Default · ${labelOf(data, fallback.ai_model)} (${fallback.ai_model_source === 'env' ? 'backend/.env' : 'built in'})`;
+  const suggestDefault = `Default · ${labelOf(data, fallback.ai_model)} (${fallback.ai_model_source === 'env' ? 'server setting' : 'built in'})`;
   const readDefault = fallback.ai_extraction_model
-    ? `Default · ${labelOf(data, fallback.ai_extraction_model)} (backend/.env)`
+    ? `Default · ${labelOf(data, fallback.ai_extraction_model)} (server setting)`
     : 'Same as suggestions';
-  const itemsDefault = fallback.ai_items_model_source === 'env-same' ? 'Default · Same as suggestions (backend/.env)'
-    : `Default · ${labelOf(data, fallback.ai_items_model)} (${fallback.ai_items_model_source === 'env' ? 'backend/.env' : 'built in'})`;
+  const itemsDefault = fallback.ai_items_model_source === 'env-same' ? 'Default · Same as suggestions (server setting)'
+    : `Default · ${labelOf(data, fallback.ai_items_model)} (${fallback.ai_items_model_source === 'env' ? 'server setting' : 'built in'})`;
 
   return (
     <div style={{ marginBottom: 16 }}>
