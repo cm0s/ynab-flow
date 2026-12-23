@@ -16,10 +16,12 @@ Everything Bridge keeps lives in its volume, mounted at `/home/bridge`:
 | `cert` | Prints Bridge's TLS certificate (`cert.pem`). The private key is exported with it into a temporary directory and deleted with the container. |
 | `version` | Prints Bridge's version. |
 
-`init` and `cert` start their own Bridge, and only one Bridge may use the volume at a time. **Stop the `proton-bridge` resource in Coolify first**, and start it again afterwards.
+`init` and `cert` start their own Bridge, and only one Bridge may use the volume at a time. **Stop the `proton-bridge` resource in Coolify first**, and start it again afterwards. While Bridge is running, both refuse with a message saying so.
+
+Redeploying is safe. Coolify starts the new container a few seconds before it removes the old one, and `run` waits up to 2 minutes for the old Bridge to let go of the volume.
 
 In the commands below:
-- `<volume>` is the Docker volume Coolify created for `ynab-bridge`: `ssh <server> docker volume ls | grep ynab-bridge`;
+- `<volume>` is the Docker volume Coolify created for `ynab-bridge`, named `<resource uuid>-ynab-bridge`: `ssh <server> docker volume ls | grep ynab-bridge`;
 - `<image>` is the image the resource runs, for example `ghcr.io/cm0s/proton-bridge:3.27.3`.
 
 ## Sign in (once)
@@ -43,7 +45,7 @@ With `proton-bridge` still stopped:
 ssh <server> docker run --rm -v <volume>:/home/bridge <image> cert > bridge-cert.pem
 ```
 
-Put the contents of `bridge-cert.pem` in the app's file mount `/app/bridge/cert.pem` in Coolify, then delete the local file. It is the public certificate only. The app trusts nothing else for Bridge and doesn't check the host name, so `BRIDGE_IMAP_HOST` can be the container's name. The certificate is valid for 20 years and stays the same until the volume is reset.
+Put the contents of `bridge-cert.pem` in the app's file mount `/app/bridge/cert.pem` in Coolify, then delete the local file. It is the public certificate only. The app trusts nothing else for Bridge and doesn't check the host name, so `BRIDGE_IMAP_HOST` can be the resource's network alias, `ynab-proton-bridge`. The container name changes with every deployment, so it won't do. The certificate is valid for 20 years and stays the same until the volume is reset.
 
 Then start `proton-bridge`, and redeploy the app so it picks up the new settings. Its Receipts status shows whether it reached Bridge.
 

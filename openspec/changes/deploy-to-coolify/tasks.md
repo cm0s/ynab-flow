@@ -85,7 +85,7 @@
 - [x] 5.1 Add `.github/workflows/deploy.yml` (design D8): `test` on every push to any branch; `release` and `deploy` only on `main` (`deploy` only when `vars.COOLIFY_APP_UUID` is set). Runs are grouped per branch and queue on `main`. Least permissions, and the health-revision wait capped at 10 minutes. Verify that the YAML parses, that the test commands match AGENTS.md, and that no secret value appears in the file.
 - [x] 5.2 Add `.github/workflows/bridge-image.yml`: builds and pushes `ghcr.io/cm0s/proton-bridge:<version>` on changes under `deploy/bridge/**` and on manual dispatch. Verify that the YAML parses and that the tag comes from the pinned version.
 - [x] 5.3 Delete `render.yaml`, `.github/workflows/deploy-frontend.yml` and `frontend/.env.production` (design D10). Verify that `grep -rniE "render\.com|onrender|supabase|deploy-pages" --exclude-dir={node_modules,venv,archive,.git} .` finds only the README lines about retiring the old hosting.
-- [ ] 5.4 Run `pytest tests/ -v`, `pnpm run lint`, `pnpm run test:flow` and `pnpm run build`, then open the first pull request; the branch push runs the `test` job alone. After the owner merges it, verify:
+- [x] 5.4 Run `pytest tests/ -v`, `pnpm run lint`, `pnpm run test:flow` and `pnpm run build`, then open the first pull request; the branch push runs the `test` job alone. After the owner merges it, verify:
   - on `main`, the `test` and `release` jobs pass and `deploy` is skipped;
   - `bridge-image.yml` publishes the Bridge image;
   - `docker buildx imagetools inspect` shows `ghcr.io/cm0s/ynab-flow:production` at the merge commit's digest;
@@ -93,7 +93,7 @@
 
 ## 6. Server setup
 
-- [ ] 6.1 Read the `coolify` network's subnet (`docker network inspect coolify`). Create project `ynab` and the `proton-bridge` resource (design D3), redeploy it once, and record which hostname stays reachable from another container across the redeploy, or set the fallback network alias. Verify by connecting to `<hostname>:11143` from a throwaway container on the `coolify` network before and after the redeploy. Record both values in design D3 and D9.
+- [x] 6.1 Read the `coolify` network's subnet (`docker network inspect coolify`). Create project `ynab` and the `proton-bridge` resource (design D3), redeploy it once, and record which hostname stays reachable from another container across the redeploy, or set the fallback network alias. Verify by connecting to `<hostname>:11143` from a throwaway container on the `coolify` network before and after the redeploy. Record both values in design D3 and D9.
 - [ ] 6.2 Owner: create the `ynab` database and role with the regalek-infra runbook (step 5); the password stays in the password manager. Verify the script's last line (`f`, `f`, `f`, owner `ynab`, `{ynab=CTc/ynab}`) and the login check.
 - [ ] 6.3 Owner, with the steps in `deploy/bridge/README.md`:
   - stop the Bridge resource and run `init` with the `ynab-bridge` volume;
@@ -111,7 +111,7 @@
 ## 7. Cutover
 
 - [ ] 7.1 Stop the app. Open the SSH tunnel. The owner fills the mode-600 file. Run the copy (design D7). Verify that every table's count matches the local database, then `shred -u` the file and close the tunnel.
-- [ ] 7.2 Copy `backend/models` into the `ynab-models` volume. Verify with `ls` in the started container that `ACTIVE` and all 6 version directories are there, and that the app reports the same active model version as locally.
+- [ ] 7.2 Copy `backend/models` into the `ynab-models` volume. Verify with `ls` in the started container that the files match the local folder (today: the `legacy` version's `payee_model.joblib` and `category_model.joblib`, with no `ACTIVE` file; the rejected versions keep no files). Verify also that the app reports the same active model version as locally, and that its log shows no retraining at startup.
 - [ ] 7.3 Start the app. The owner signs in, then once enters a wrong code on purpose. Verify:
   - the transaction, receipt and import-batch counts shown match the local app;
   - the spending views open;
