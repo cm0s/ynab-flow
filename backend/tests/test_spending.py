@@ -227,3 +227,11 @@ def test_ai_run_from_the_transaction_keeps_items_under_the_user_row_category(pla
     report = spending(env, group="category")
     assert {g["label"] for g in report["groups"] if any(l["receipt_id"] == receipt.id for l in g["lines"])} == \
         {"Household"}                                    # the AI's Groceries waits until the user applies it
+
+
+def test_uncounted_receipts_are_listed_newest_first(plan):
+    """The order must not depend on the database (PostgreSQL returns rows in no particular order)."""
+    env = plan
+    for date in ("2026-03-01", "2026-10-12", "2026-06-01"):
+        add_receipt(env, merchant="Anthropic", currency="USD", total_milliunits=21620, items_json="[]", purchase_date=date)
+    assert [u["date"] for u in spending(env)["uncounted"]] == ["2026-10-12", "2026-06-01", "2026-03-01"]

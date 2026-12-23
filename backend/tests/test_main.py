@@ -8,10 +8,16 @@ from src.models import Base, Plan, Rule
 
 client = TestClient(app)
 
-def test_health_check():
+def test_health_check(monkeypatch):
+    monkeypatch.delenv("APP_REVISION", raising=False)
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    assert response.json() == {"status": "ok", "revision": "dev"}
+
+
+def test_health_check_reports_the_image_revision(monkeypatch):
+    monkeypatch.setenv("APP_REVISION", "4f2c9e1")
+    assert client.get("/health").json() == {"status": "ok", "revision": "4f2c9e1"}
 
 def test_model_instantiation():
     plan = Plan(name="Test Plan", ynab_plan_id="123")

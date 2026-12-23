@@ -128,6 +128,9 @@ def html_to_text(html: str) -> str:
 
 
 def normalize_whitespace(text: str) -> str:
+    """Collapse spaces, drop empty lines, and remove NUL characters (PDF text layers contain some, and
+    PostgreSQL text columns cannot store them)."""
+    text = text.replace("\x00", "")
     lines = [re.sub(r"[ \t ]+", " ", line).strip() for line in text.splitlines()]
     return "\n".join(line for line in lines if line)
 
@@ -170,7 +173,8 @@ def parse_message(raw: bytes) -> ParsedMessage:
             html.append(html_to_text(part.get_content()))
     text = normalize_whitespace("\n".join(plain)) if plain else "\n".join(html)
     return ParsedMessage(
-        subject=str(msg.get("Subject", "") or "").strip(), sender_name=name.strip(), sender_address=address.lower(),
+        subject=str(msg.get("Subject", "") or "").replace("\x00", "").strip(),
+        sender_name=name.replace("\x00", "").strip(), sender_address=address.lower(),
         message_id=str(msg.get("Message-ID", "") or "").strip(), message_date=when, text=text, pdfs=pdfs,
     )
 

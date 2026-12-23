@@ -156,6 +156,7 @@ def report(db: Session, plan_id: str, date_from: Optional[str] = None, date_to: 
     for entry in ordered:
         entry["months"] = dict(entry["months"])
         entry["lines"].sort(key=lambda l: (l["date"] or "", l["description"]), reverse=True)
+    uncounted.sort(key=lambda u: (u["date"] or "", u["receipt_id"]), reverse=True)    # newest first, on any database
     total = sum(l["amount_milliunits"] for l in lines)
     uncategorized = sum(l["amount_milliunits"] for l in lines if l["category_source"] == "uncategorized")
     return {

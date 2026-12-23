@@ -112,7 +112,8 @@ def get_ynab_client():
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok"}
+    """Open without a session: reports only that the app runs and which commit (APP_REVISION, set in the image)."""
+    return {"status": "ok", "revision": os.environ.get("APP_REVISION") or "dev"}
 
 
 @app.get("/features")
@@ -1704,15 +1705,16 @@ def delete_rule(rule_id: str, db: Session = Depends(get_db), _user: str = Depend
 
 @app.get("/plans")
 def list_plans(db: Session = Depends(get_db), _user: str = Depends(require_admin)):
-    """List all synced plans, ordered by transaction count (most data first)."""
+    """List all synced plans, ordered by transaction count (most data first), then by name.
+    Sorted here rather than in SQL so SQLite and PostgreSQL give the same order (ties, collation)."""
     from sqlalchemy import func
     plans = (
         db.query(Plan, func.count(Transaction.id).label("txn_count"))
         .outerjoin(Transaction, (Transaction.plan_id == Plan.id) & (Transaction.deleted == False))
         .group_by(Plan.id)
-        .order_by(func.count(Transaction.id).desc())
         .all()
     )
+    plans.sort(key=lambda row: (-row[1], (row[0].name or "").casefold(), row[0].id))
     return [
         {"id": p.id, "name": p.name, "ynab_plan_id": p.ynab_plan_id}
         for p, _ in plans
@@ -1785,10 +1787,11 @@ def create_plan_category(plan_id: str, req: NewCategoryRequest, response: Respon
 
 @app.get("/plans/{plan_id}/payees")
 def list_payees(plan_id: str, db: Session = Depends(get_db), _user: str = Depends(require_admin)):
-    """List payees for a plan."""
+    """List payees for a plan, by name (sorted here so every database gives the same order)."""
     payees = db.query(Payee).filter(
         Payee.plan_id == plan_id, Payee.deleted == False
     ).all()
+    payees.sort(key=lambda p: ((p.name or "").casefold(), p.id))
     return [{"id": p.id, "name": p.name} for p in payees]
 
 

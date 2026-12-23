@@ -112,4 +112,4 @@ The response and the Settings panel show the comparison and the reason.
 - `POST /models/{id}/activate` restores a retired version whose files still exist. The Settings panel has "Restore previous" for this.
 - Files are stored in `backend/models/<version>/`, and `backend/models/ACTIVE` names the active version. The active version and the last two retired versions are kept on disk.
 - Model files from before versioning are registered as version `legacy` on the next start, without retraining.
-- On startup, if the active version's files are missing (for example, on Render's ephemeral disk), that same version is rebuilt from trusted examples and the rebuild is noted. It is never silently replaced.
+- On startup, if the active version's files are missing (for example, on a new or emptied models volume), that same version is rebuilt from trusted examples and the rebuild is noted. It is never silently replaced.
