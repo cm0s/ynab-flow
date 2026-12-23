@@ -21,16 +21,15 @@ Both servers must run simultaneously during local development. DB migrations: Al
 
 ## Deployment
 
-- Hosting is moving to one container that serves the frontend and the API from the same origin (OpenSpec change `deploy-to-coolify`). The old GitHub Pages + Render setup (`render.yaml`, `.github/workflows/deploy-frontend.yml`) can no longer sign in and stays only until that change removes it.
+- Hosted as one container (`Dockerfile`, OpenSpec change `deploy-to-coolify`): `uvicorn src.server:app` serves the built frontend at `/` and the API under `/api` (path kept, `root_path="/api"`), with lifespan events passed to the API. Local development keeps `src.main:app` behind the Vite proxy. One worker only: sign-in limits and job locks are in memory. `/health` reports `APP_REVISION`; behind the proxy, `FORWARDED_ALLOW_IPS` names the proxy subnet.
 - Sign-in is built in (`src/auth.py`, capability `admin-authentication`): one admin, password + TOTP, server-side sessions in the `__Host-ynab_session` cookie. Credentials come only from `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH` and `ADMIN_TOTP_SECRET`, generated with `python -m src.auth_setup`. Any of them, or `AUTH_REQUIRED=true`, turns sign-in on, and the backend then refuses to start until all three are valid. Hosted backends set `AUTH_REQUIRED=true`.
 - Every API route except `/health`, `/auth/*` and the API docs takes `_user: str = Depends(require_admin)`, placed before any other dependency that does work (such as `get_ynab_client`). The docs (`/docs`, `/redoc`, `/openapi.json`) use `hide_when_auth_enabled` instead and answer 404 when sign-in is on. `tests/test_auth.py` walks all routes and fails if one answers without a session.
 - With sign-in on, POST/PUT/PATCH/DELETE must come from an origin in `ALLOWED_ORIGINS` (origin only, no path or trailing slash); scripts must send `Origin`.
 - Tests start with sign-in off (`tests/conftest.py`); `tests/test_auth.py` shows how to turn it on with a low-cost hash and a frozen clock. Never use real credentials in tests.
-- Production frontend builds require `VITE_API_URL`. Never expose backend secrets through `VITE_` variables.
-- `VITE_BASE_PATH` sets the frontend base path; the Pages workflow uses `/ynab-flow/` and deploys on pushes to `main` or manual dispatch.
+- The frontend calls `/api` on its own origin; `VITE_API_URL` and `VITE_BASE_PATH` are optional overrides. Never expose backend secrets through `VITE_` variables.
+- `frontend/pnpm-workspace.yaml` approves esbuild's install script (pnpm 12 refuses unapproved build scripts in a fresh install, as in Docker and CI).
 - Local development runs without sign-in. Environment examples are in `backend/.env.example` and `frontend/.env.example`.
-- For build checks without hosted services, supply a placeholder API URL; this verifies compilation, not live connectivity:
-  `VITE_API_URL=https://api.example.com VITE_BASE_PATH=/ynab-flow/ pnpm run build`
+- Image check: `docker build --build-arg APP_REVISION=test -t ynab-flow:local .` from the repository root (`.dockerignore` keeps local data, secrets and models out).
 
 ## Architecture
 

@@ -3,11 +3,8 @@ import react from '@vitejs/plugin-react'
 
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
+  // The built app calls the API on its own origin under /api (VITE_API_URL, if set, overrides it)
   const env = loadEnv(mode, process.cwd(), '')
-  if (mode === 'production') {
-    // Until deploy-to-coolify serves the frontend and the API from one origin
-    if (!env.VITE_API_URL?.trim()) throw new Error('Missing production configuration: VITE_API_URL')
-  }
   return {
     base: env.VITE_BASE_PATH || '/',
     plugins: [react()],

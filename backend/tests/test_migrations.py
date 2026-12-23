@@ -154,3 +154,23 @@ def test_receipt_review_backfills_extracted_snapshot(tmp_path, monkeypatch):
     command.upgrade(cfg, "head")
     with sa.create_engine(url).connect() as c:
         assert json.loads(c.execute(sa.text("SELECT extracted_json FROM receipts")).scalar())["merchant"] == "Migros"
+
+
+def test_nul_characters_are_removed_from_stored_text(tmp_path, monkeypatch):
+    url = f"sqlite:///{tmp_path / 'nul.db'}"
+    cfg = _config(url, monkeypatch)
+    command.upgrade(cfg, "a7b8c9d0e1f2")
+    engine = sa.create_engine(url)
+    with engine.begin() as c:
+        for rid, digest, excerpt in [("rc", "h", "Total\x00 CHF\x00 12.50"), ("clean", "h2", "nothing to change")]:
+            c.execute(sa.text(
+                "INSERT INTO receipts (id, content_hash, status, kind, merchant, reference, purchase_date,"
+                " total_milliunits, currency, items_json, card_hint, extraction_method, subject, sender, text_excerpt,"
+                " error) VALUES (:id, :h, 'extracted', 'purchase', 'Shop', 'A1', '2026-10-03', 12500, 'CHF', '[]', '',"
+                " 'text', 'Order', 'x', :excerpt, '')"), {"id": rid, "h": digest, "excerpt": excerpt})
+    command.upgrade(cfg, "head")
+    with engine.connect() as c:
+        rows = dict(c.execute(sa.text("SELECT id, text_excerpt FROM receipts")).fetchall())
+        assert rows == {"rc": "Total CHF 12.50", "clean": "nothing to change"}
+        assert c.execute(sa.text("SELECT count(*) FROM receipts WHERE instr(text_excerpt, char(0)) > 0")).scalar() == 0
+    command.downgrade(cfg, "a7b8c9d0e1f2")     # nothing to restore; the downgrade only moves the revision

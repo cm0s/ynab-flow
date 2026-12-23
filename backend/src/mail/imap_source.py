@@ -59,8 +59,13 @@ class GuardedIMAP4(imaplib.IMAP4):
 
 
 def _tls_context(settings: Settings) -> ssl.SSLContext:
+    """Built before connecting: a Bridge on another machine is never contacted without its certificate."""
     if settings.bridge_cert_path:
-        context = ssl.create_default_context(cafile=settings.bridge_cert_path)
+        try:
+            context = ssl.create_default_context(cafile=settings.bridge_cert_path)
+        except (OSError, ssl.SSLError) as exc:
+            raise MailError("The Bridge certificate in BRIDGE_CERT_PATH cannot be read. "
+                            "Export it again from Bridge.") from exc
         context.check_hostname = False        # Bridge's certificate names no public host; the pinned cert is the check
         return context
     if not settings.bridge_is_loopback:
@@ -79,13 +84,14 @@ class ImapConnection:
     """A logged-in, read-only Bridge session for one mailbox."""
 
     def __init__(self, settings: Settings, mailbox: MailboxConfig):
+        context = _tls_context(settings)
         try:
             self._imap = GuardedIMAP4(settings.bridge_host, settings.bridge_port, timeout=TIMEOUT_SECONDS)
         except (OSError, socket.timeout) as exc:
             raise MailError(f"Cannot reach Proton Mail Bridge at {settings.bridge_host}:{settings.bridge_port}. "
                             "Is Bridge running?") from exc
         try:
-            self._imap.starttls(ssl_context=_tls_context(settings))
+            self._imap.starttls(ssl_context=context)
         except (imaplib.IMAP4.error, ssl.SSLError, OSError) as exc:
             self._close()
             raise MailError("Could not start a secure connection to Bridge. If BRIDGE_CERT_PATH is set, "

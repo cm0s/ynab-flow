@@ -44,3 +44,12 @@ def test_content_hash_ignores_recipient_and_transport_headers():
     b = parse_message(fx.html_order(to="partner@proton.me", message_id="<2@x>"))
     assert content_hash(a) == content_hash(b)
     assert content_hash(a) != content_hash(parse_message(fx.refund()))
+
+
+def test_nul_characters_never_reach_stored_text():
+    """PDF text layers can contain NUL characters, which PostgreSQL text columns refuse."""
+    from src.mail.extract import excerpt, normalize_whitespace
+    assert normalize_whitespace("Total\x00 CHF\x00\n\x00\n12.50") == "Total CHF\n12.50"
+    parsed = parse_message(fx.message("Order\x00 42", "Shop <shop@example.com>", text="Total CHF 12.50\x00 paid"))
+    assert "\x00" not in parsed.text + parsed.subject + parsed.sender_name + excerpt(parsed)
+    assert "Total CHF 12.50 paid" in parsed.text

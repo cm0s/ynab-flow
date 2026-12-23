@@ -70,16 +70,68 @@ Sign-in is built in: one admin account with a password and a 6-digit one-time co
 
 ## Hosting
 
-Hosting is moving to one container that serves the frontend and the API from the same origin (OpenSpec change `deploy-to-coolify`). The earlier GitHub Pages + Render + Supabase setup no longer works: its Supabase sign-in is gone, and the session cookie needs a single origin. `render.yaml` and the Pages workflow stay until that change removes them.
+The hosted app is one container image, built from the `Dockerfile` at the repository root (OpenSpec change `deploy-to-coolify`). It serves the built frontend at `/` and the API under `/api` from one origin, which the session cookie and the origin check need. `uvicorn src.server:app` is the entry point; local development keeps `src.main:app` behind the Vite proxy.
 
-A hosted backend needs:
+- **One process.** The sign-in limits and job locks live in memory, so the container runs a single Uvicorn worker.
+- **Start-up:** the container runs `alembic upgrade head`, then the server. With `AUTH_REQUIRED=true` and missing or malformed credentials it stops instead of starting open.
+- **Health and revision:** `/api/health` answers without a session with `{"status": "ok", "revision": "<commit>"}`. The image sets the revision from the build argument `APP_REVISION`.
+- **Behind a reverse proxy:** set `FORWARDED_ALLOW_IPS` to the proxy's address or subnet, so that sign-in limits and logs see the visitor's address. Without it, a forwarded address is ignored.
+- **Models:** `/app/models` holds the trained models; mount a persistent volume there.
+
+Build and try the image locally:
+
+```bash
+docker build --build-arg APP_REVISION=$(git rev-parse HEAD) -t ynab-flow:local .
+docker run --rm -p 127.0.0.1:8080:8000 -e DATABASE_URL=sqlite:////tmp/ynab.db ynab-flow:local
+curl http://127.0.0.1:8080/api/health
+```
+
+Without sign-in settings the container runs open, like local development: only for trying it out on this machine.
+
+A hosted container needs:
 
 - `DATABASE_URL` (PostgreSQL) and `YNAB_API_KEY`;
 - `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`, `ADMIN_TOTP_SECRET` and `AUTH_REQUIRED=true` (see Sign-in);
-- `ALLOWED_ORIGINS` set to the app's origin, without a path or trailing slash;
+- `ALLOWED_ORIGINS` set to the app's origin, without a path or trailing slash, and `FORWARDED_ALLOW_IPS`;
 - optionally `SETTINGS_ENCRYPTION_KEY`, to enter the Claude API key in the app (Settings → AI) instead of the environment. Generate it with
   `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and keep it, or a saved key must be entered again.
 
-Run `alembic upgrade head` before starting the API. ML models are rebuilt from synced history at startup, or with **Train** in Settings after the first history sync.
+ML models are rebuilt from synced history at startup when the active version's files are missing, or with **Train** in Settings after the first history sync.
 
-For a local production build, set `VITE_API_URL` (see `frontend/.env.example`) and run `pnpm run build`; production builds fail without it.
+The earlier hosting (frontend on GitHub Pages, backend on Render, sign-in with Supabase) was retired by this change; nothing in the repository configures it any more.
+
+### Moving the local data to the server
+
+`python -m src.tools.copy_database` copies a local SQLite database into the hosted PostgreSQL database once. It refuses, and writes nothing, when:
+
+- the two databases are at different schema versions;
+- the target already holds app data;
+- a value would not fit the target, for example a NUL character, which PostgreSQL text columns cannot hold.
+
+Sign-in sessions and sign-in state stay behind. It prints the row count of every table in both databases and fails if any differ.
+
+1. **Bring the local database to the latest schema.** From `backend/`, run `alembic upgrade head`. The hosted database gets its schema from the first deployment, which runs the same command.
+2. **Stop the hosted app**, so nothing writes while the copy runs.
+3. **Open a tunnel** to the database port on the server. The database listens only on the server's loopback address.
+   ```bash
+   ssh -N -L 15432:127.0.0.1:5432 <server>
+   ```
+4. **Put the target URL in a file only you can read.** The command never takes it on the command line, and never prints the password.
+   ```bash
+   install -m 600 /dev/null ~/ynab-target-url
+   # edit the file: postgresql://ynab:<password>@127.0.0.1:15432/ynab
+   ```
+5. **Run the copy** from `backend/`, then delete the file:
+   ```bash
+   ./venv/bin/python -m src.tools.copy_database --source ynab_flow.db --target-file ~/ynab-target-url
+   shred -u ~/ynab-target-url
+   ```
+   Without `--target-file`, the command reads `TARGET_DATABASE_URL`, or asks for the URL without echoing it.
+6. **Copy the models into the models volume** before starting the app. On startup the app retrains the active version when its files are missing, which takes a while and gives a different model. The app image itself can unpack them:
+   ```bash
+   tar -C models -cf - . | ssh <server> docker run --rm -i --user root -v <models volume>:/app/models \
+     --entrypoint sh <app image> -c "'tar -xf - -C /app/models && chown -R 10001:10001 /app/models'"
+   ```
+7. **Start the app** and check the plans, imports, receipts and spending views.
+
+From then on the hosted database is the real one. The laptop database is a sandbox.

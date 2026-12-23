@@ -1,0 +1,27 @@
+# Only what the image needs (Dockerfile): backend sources and requirements, frontend sources.
+# Never: local data, secrets, models, reports, dependencies installed on this machine.
+.git
+.github
+.idea
+.claude
+.agents
+openspec
+docs
+deploy
+ynab-automation
+dev.sh
+*.md
+**/*.csv
+**/*.db
+**/*.db-*
+**/.env
+**/.env.*
+**/__pycache__
+**/.pytest_cache
+backend/venv
+backend/models
+backend/reports
+backend/static
+backend/tests
+frontend/node_modules
+frontend/dist

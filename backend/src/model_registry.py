@@ -237,7 +237,7 @@ def ensure_active_model(db: Session, plan_id: Optional[str]) -> Optional[str]:
             return result["version"]["id"] if result["promoted"] else None
         return None
     if not _has_files(current.id) and (current.plan_id or plan_id):
-        # Ephemeral disks (e.g. Render) lose model files: rebuild the recorded version, never swap silently
+        # A new or emptied models volume has no files: rebuild the recorded version, never swap silently
         stats = MLClassifier(model_dir=_dir(current.id)).train(db, current.plan_id or plan_id)
         current.training_json = json.dumps({k: v for k, v in stats.items() if k != "excluded"})
         current.exclusions_json = json.dumps(stats.get("excluded", {}))
