@@ -94,15 +94,15 @@
 ## 6. Server setup
 
 - [x] 6.1 Read the `coolify` network's subnet (`docker network inspect coolify`). Create project `ynab` and the `proton-bridge` resource (design D3), redeploy it once, and record which hostname stays reachable from another container across the redeploy, or set the fallback network alias. Verify by connecting to `<hostname>:11143` from a throwaway container on the `coolify` network before and after the redeploy. Record both values in design D3 and D9.
-- [ ] 6.2 Owner: create the `ynab` database and role with the regalek-infra runbook (step 5); the password stays in the password manager. Verify the script's last line (`f`, `f`, `f`, owner `ynab`, `{ynab=CTc/ynab}`) and the login check.
-- [ ] 6.3 Owner, with the steps in `deploy/bridge/README.md`:
+- [x] 6.2 Owner: create the `ynab` database and role with the regalek-infra runbook (step 5); the password stays in the password manager. Verify the script's last line (`f`, `f`, `f`, owner `ynab`, `{ynab=CTc/ynab}`) and the login check.
+- [x] 6.3 Owner, with the steps in `deploy/bridge/README.md`:
   - stop the Bridge resource and run `init` with the `ynab-bridge` volume;
   - sign in to `me` and `partner`, and save each account's IMAP user name and Bridge password in the password manager;
   - start the resource.
 
   Verify that the container runs, that its log shows both accounts connected, and that port 11143 answers from the `coolify` network.
 - [ ] 6.4 After Bridge's first sync, record the `ynab-bridge` volume size and the server's disk use. Verify that disk use stays below 70%.
-- [ ] 6.5 Create the `ynab` app resource (design D3): image, port, domain, health check `/api/health`, volume `ynab-models` at `/app/models`, and the file mount with Bridge's `cert.pem`. I add the plain settings; the owner adds the secret values. Start the first deployment from the dashboard. Verify:
+- [x] 6.5 Create the `ynab` app resource (design D3): image, port, domain, health check `/api/health`, volume `ynab-models` at `/app/models`, and the file mount with Bridge's `cert.pem`. I add the plain settings; the owner adds the secret values. Start the first deployment from the dashboard. Verify:
   - `/api/health` reports the `main` commit;
   - the runbook's step 9 HTTPS checks pass (HTTP/2, redirect, Let's Encrypt, running digest equals `:production`);
   - `/api/docs` answers 404;
