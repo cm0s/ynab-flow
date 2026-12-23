@@ -94,13 +94,25 @@ Its environment:
 | Kind | Variables |
 |---|---|
 | Owner's secrets, from the password manager | `DATABASE_URL`, `YNAB_API_KEY`, `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH` (marked literal), `ADMIN_TOTP_SECRET`, `BRIDGE_ME_USER`, `BRIDGE_ME_PASSWORD`, `BRIDGE_PARTNER_USER`, `BRIDGE_PARTNER_PASSWORD`, and `ANTHROPIC_API_KEY` or `SETTINGS_ENCRYPTION_KEY` |
-| Plain settings | `AUTH_REQUIRED=true`, `ALLOWED_ORIGINS=https://ynab.eforney.com`, `FORWARDED_ALLOW_IPS=<coolify network subnet>`, `BRIDGE_MAILBOXES=me,partner`, `BRIDGE_IMAP_HOST=<Bridge hostname>`, `BRIDGE_IMAP_PORT=11143`, `BRIDGE_CERT_PATH=/app/bridge/cert.pem`, and the local values of `BRIDGE_FOLDERS`, `BRIDGE_FETCH_SINCE_DAYS` and the `AI_*` settings |
+| Plain settings | `AUTH_REQUIRED=true`, `ALLOWED_ORIGINS=https://ynab.eforney.com`, `FORWARDED_ALLOW_IPS=10.0.1.0/24,fd52:d31c:94f5::/64`, `BRIDGE_MAILBOXES=me,partner`, `BRIDGE_IMAP_HOST=ynab-proton-bridge`, `BRIDGE_IMAP_PORT=11143`, `BRIDGE_CERT_PATH=/app/bridge/cert.pem`, and the local values of `BRIDGE_FOLDERS`, `BRIDGE_FETCH_SINCE_DAYS` and the `AI_*` settings |
 
 **Application `proton-bridge`:**
 - Docker Image `ghcr.io/cm0s/proton-bridge:<bridge version>`;
 - no domain, no published port, health check off;
 - persistent storage `ynab-bridge` at the Bridge user's home directory;
-- the app reaches it over the `coolify` network by a stable hostname. Coolify names application containers after their UUID, so task 6.1 checks which name stays the same across redeployments. If none does, the fallback is a network alias set through Coolify's custom Docker options.
+- the app reaches it over the `coolify` network by a stable hostname.
+
+Task 6.1 checked which name stays the same across redeployments:
+- Coolify names the container `<uuid>-<deployment time>`, and that name is its only default alias on the network, so it changes with every deployment;
+- the bare UUID does not resolve.
+
+So the resource gets the network alias `ynab-proton-bridge`, set in Coolify's own networking settings, and `ynab-proton-bridge:11143` answered before and after a redeploy. Other facts from that task:
+- resource UUID `zrbu1slcjl4hqsukbcewwgxt`;
+- Docker volume `zrbu1slcjl4hqsukbcewwgxt-ynab-bridge`;
+- the generated `sslip.io` domain removed;
+- no port published on the host.
+
+Coolify redeploys with a rolling update: it starts the new container about 5 seconds before it removes the old one. Both use the same volume, and Bridge allows one instance per volume. So the entrypoint's `run` mode waits for the old instance's lock, for up to 2 minutes, before starting Bridge. Before that change the new container exited and Docker restarted it until the old one was gone.
 
 *Alternatives:*
 - **One Docker Compose resource holding both services.** It gives a private network, but it departs from the runbook's image-and-release-tag model, and every app deployment would also restart the Bridge.
@@ -159,7 +171,7 @@ Tests run it SQLite to SQLite for the logic, with a stubbed column check for the
 1. **Order:** the laptop database is brought to the latest schema (`alembic upgrade head`), and the first deployment creates the same schema on the server. The owner stops the app in Coolify, the copy runs, the models are copied, the app starts again.
 2. **Connection:** the copy runs on the laptop through an SSH tunnel to the server's loopback port 5432, as the `ynab` role.
 3. **Password:** it comes from a mode-600 file that the owner fills in. The command reads it from there, and the file is deleted afterwards (the same pattern as `scripts/verify/ci-path.sh`).
-4. **Models:** `backend/models` is copied into the `ynab-models` volume before the app starts: `tar` over SSH into a one-off container of the app image that mounts the volume, unpacks the files (version directories and `ACTIVE` included) and gives them to the app user. Started without them, the app would retrain the active version from history.
+4. **Models:** `backend/models` is copied into the `ynab-models` volume before the app starts: `tar` over SSH into a one-off container of the app image that mounts the volume, unpacks the files as they are (any version directories and `ACTIVE` included; today only the `legacy` files) and gives them to the app user. Started without them, the app would retrain the active version from history.
 
 ### D8. CI workflow
 `.github/workflows/deploy.yml` runs on every push, to any branch, and on manual dispatch. Only `main` gets past the tests: other branches run the `test` job alone. Runs are grouped per branch. On `main` they queue, so deployments never overlap; on other branches a newer push cancels the older run.
@@ -178,7 +190,7 @@ Tests run it SQLite to SQLite for the logic, with a stubbed column check for the
 Images are therefore published from the first merge, before the server is set up, and deployment starts once the variable exists. The runbook's CI sketch is replaced by a link to this workflow.
 
 ### D9. Real client address
-Uvicorn's `--proxy-headers`, with `FORWARDED_ALLOW_IPS` set in Coolify to the `coolify` Docker network's subnet, read on the server in task 6.1. Only containers on that network, in practice Traefik, can set `X-Forwarded-For`. The container port is not published on the host, so nothing else can reach the app directly.
+Uvicorn's `--proxy-headers`, with `FORWARDED_ALLOW_IPS` set in Coolify to the `coolify` Docker network's subnets, read on the server in task 6.1: `10.0.1.0/24`, and `fd52:d31c:94f5::/64` for IPv6. Only containers on that network, in practice Traefik, can set `X-Forwarded-For`. The container port is not published on the host, so nothing else can reach the app directly.
 
 *Alternative:* **`FORWARDED_ALLOW_IPS='*'`.** It would accept a forged header from any peer that reaches the container. The subnet is just as easy to set.
 
