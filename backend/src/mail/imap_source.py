@@ -69,7 +69,7 @@ def _tls_context(settings: Settings) -> ssl.SSLContext:
         context.check_hostname = False        # Bridge's certificate names no public host; the pinned cert is the check
         return context
     if not settings.bridge_is_loopback:
-        raise MailError("Bridge is not on this computer: set BRIDGE_CERT_PATH so its certificate can be verified.")
+        raise MailError("Bridge runs on another machine: set BRIDGE_CERT_PATH so its certificate can be verified.")
     context = ssl.create_default_context()
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE       # loopback only: Bridge's self-signed certificate

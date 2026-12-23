@@ -158,7 +158,7 @@ class AnthropicTransport:
         try:
             response = self._client.beta.messages.parse(**request, output_format=output_type, **extra)
         except (a.AuthenticationError, a.PermissionDeniedError) as exc:
-            raise AIMisconfigured("Anthropic rejected the API key. Check the key in Settings (or ANTHROPIC_API_KEY in backend/.env).") from exc
+            raise AIMisconfigured("Anthropic rejected the API key. Check the key in Settings (or ANTHROPIC_API_KEY in the server's environment).") from exc
         except (a.BadRequestError, a.NotFoundError, a.UnprocessableEntityError) as exc:
             raise AIMisconfigured(f"The AI request was rejected: {_api_message(exc)}") from exc
         except a.RateLimitError as exc:
