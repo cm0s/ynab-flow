@@ -296,7 +296,8 @@ export const activateModel = (versionId: string) =>
   request<ModelVersionInfo>(`/models/${versionId}/activate`, { method: 'POST' });
 
 export async function trainModels(planId: string) {
-  const signal = AbortSignal.timeout(120_000);
+  // Training takes about 3.5 minutes on the hosted server (4 shared vCPUs); a shorter limit gave up while it still ran
+  const signal = AbortSignal.timeout(600_000);
   try {
     return await request<TrainResult>(`/train?plan_id=${planId}`, { method: 'POST', signal });
   } catch (error) {

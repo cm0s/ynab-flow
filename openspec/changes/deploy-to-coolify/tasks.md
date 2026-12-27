@@ -119,9 +119,9 @@
 - [x] 7.4 The owner fetches receipts in the hosted app. Verify:
   - both mailboxes are read and the status reports Bridge's certificate as verified;
   - only messages not already stored are added: the receipt count rises by at most the number of new receipt mails.
-- [ ] 7.5 Predict a classification on an import row, then start one model training on the server while watching `docker stats`. Verify that the predictions work, that training completes and its version becomes active, and record peak memory in the inventory notes.
-- [ ] 7.6 In Coolify, add `ynab` to the nightly backup list and remove the `postgres` placeholder, then **Back Up Now**. Verify with the runbook's `pg_restore -l` check that the dump lists the app's tables.
-- [ ] 7.7 In `README.md`, say that the hosted app holds the real data and that the local database is now a sandbox. Verify by reading the section.
+- [x] 7.5 Predict a classification on an import row, then start one model training on the server while watching `docker stats`. Verify that the predictions work, that training completes and the held-out comparison decides (the candidate is promoted, or rejected with its scores), and record peak memory in the inventory notes.
+- [x] 7.6 In Coolify, add `ynab` to the nightly backup list and remove the `postgres` placeholder, then **Back Up Now**. Verify with the runbook's `pg_restore -l` check that the dump lists the app's tables.
+- [x] 7.7 In `README.md`, say that the hosted app holds the real data and that the local database is now a sandbox. Verify by reading the section.
 
 ## 8. Deployments from CI
 

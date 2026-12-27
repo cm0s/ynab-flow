@@ -1,6 +1,12 @@
 # YNAB Flow
 
-A local-first web application that ingests bank CSVs, syncs historical YNAB transactions, learns from prior assignments, and predicts the best Payee and Category for each new transaction.
+A web application that ingests bank CSVs, syncs historical YNAB transactions, learns from prior assignments, and predicts the best Payee and Category for each new transaction.
+
+## Where the data lives
+
+Since 23 December 2026 the real data is in the hosted app at https://ynab.eforney.com, in its PostgreSQL database on the server, backed up nightly. Use the hosted app for everyday work (see [Hosting](#hosting)).
+
+A local `backend/ynab_flow.db` is a sandbox for development. Nothing in it reaches the hosted app, and nothing is copied back. It still uses the real YNAB budget through `YNAB_API_KEY`, though: sending an import from the local app creates real transactions in YNAB. The hosted app then sees them only as synced YNAB transactions, without their import history.
 
 ## Getting Started
 
