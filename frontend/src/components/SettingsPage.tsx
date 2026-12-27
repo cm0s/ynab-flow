@@ -117,7 +117,8 @@ export default function SettingsPage({ planId, onRuleChanged, onReceiptsFetched 
                 disabled
               />
               <p style={{ marginTop: 6, fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                API token is managed via the backend .env file for security.
+                The token is set in the server's environment variables (<code>YNAB_API_KEY</code>; <code>backend/.env</code>
+                when the app runs locally) and never reaches the browser.
               </p>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
