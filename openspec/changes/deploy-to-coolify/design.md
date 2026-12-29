@@ -210,6 +210,13 @@ Tests run it SQLite to SQLite for the logic, with a stubbed column check for the
 
 Images are therefore published from the first merge, before the server is set up, and deployment starts once the variable exists. The runbook's CI sketch is replaced by a link to this workflow.
 
+Group 8 results (2026-12-29):
+- **8.1, credentials:** the Coolify token "ynab CI deploy" has the `deploy` ability only, is limited to `ynab / production / ynab`, and expires 2027-12-29. The secrets `COOLIFY_DEPLOY_TOKEN`, `TS_OAUTH_CLIENT_ID` and `TS_OAUTH_SECRET` were added from the clipboard by the owner, and the variables `COOLIFY_API` (`http://100.78.249.28:8000/api/v1`) and `COOLIFY_APP_UUID` by me.
+- **8.2, first CI deploy:** a manual dispatch on `main` passed all three jobs. CI joined the tailnet as an ephemeral `tag:ci` node, and `/api/health` reported `915cb81`. The running image digest equalled `:production`'s.
+- **8.3, rollback drill:** `docker buildx imagetools create --prefer-index=false` pointed `:production` at the previous release `ee02656`, without a rebuild. A Coolify redeploy then served `ee02656`, with the running digest equal to that release's.
+  - A second dispatch released `915cb81` again, and health reported it. Its digest changed (`0b204e28…` → `f585d10e…`) because the release job rebuilds, and builds are not byte-identical; `:<sha>` now names the rebuilt image.
+  - The tag was moved from the laptop with the owner's `gh` token (`write:packages`), through a temporary Docker config that was deleted afterwards.
+
 ### D9. Real client address
 Uvicorn's `--proxy-headers`, with `FORWARDED_ALLOW_IPS` set in Coolify to the `coolify` Docker network's subnets, read on the server in task 6.1: `10.0.1.0/24`, and `fd52:d31c:94f5::/64` for IPv6. Only containers on that network, in practice Traefik, can set `X-Forwarded-For`. The container port is not published on the host, so nothing else can reach the app directly.
 

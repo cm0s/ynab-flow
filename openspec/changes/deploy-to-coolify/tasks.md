@@ -125,19 +125,19 @@
 
 ## 8. Deployments from CI
 
-- [ ] 8.1 Owner: create the deploy token (Deploy only, scoped to `ynab / production / ynab`, 1 year) and add the GitHub secrets `COOLIFY_DEPLOY_TOKEN`, `TS_OAUTH_CLIENT_ID` and `TS_OAUTH_SECRET`. I add the variables `COOLIFY_API` and `COOLIFY_APP_UUID`. Verify the names with `gh secret list` and `gh variable list`.
-- [ ] 8.2 Run `deploy.yml` on `main` by manual dispatch. Verify that all three jobs pass, that `/api/health` reports the run's commit, and that the running container's image digest equals `:production`'s.
-- [ ] 8.3 Rollback drill (spec "Roll back without rebuilding"): point `:production` at the previous release's SHA, deploy, and check that `/api/health` reports it. Then release the current SHA again and check that it reports that one.
+- [x] 8.1 Owner: create the deploy token (Deploy only, scoped to `ynab / production / ynab`, 1 year) and add the GitHub secrets `COOLIFY_DEPLOY_TOKEN`, `TS_OAUTH_CLIENT_ID` and `TS_OAUTH_SECRET`. I add the variables `COOLIFY_API` and `COOLIFY_APP_UUID`. Verify the names with `gh secret list` and `gh variable list`.
+- [x] 8.2 Run `deploy.yml` on `main` by manual dispatch. Verify that all three jobs pass, that `/api/health` reports the run's commit, and that the running container's image digest equals `:production`'s.
+- [x] 8.3 Rollback drill (spec "Roll back without rebuilding"): point `:production` at the previous release's SHA, deploy, and check that `/api/health` reports it. Then release the current SHA again and check that it reports that one.
 
 ## 9. Retiring the old hosting
 
-- [ ] 9.1 Owner: delete the Render service `ynab-flow`. Verify that `https://ynab-flow.onrender.com/health` no longer answers from the app.
-- [ ] 9.2 Unpublish GitHub Pages for the repository, with the owner's approval. Verify that `https://cm0s.github.io/ynab-flow/` returns 404.
-- [ ] 9.3 Owner: optionally download a final backup from the Supabase dashboard, then delete the Supabase project. Delete the repository secrets that only the old hosting used. Verify that `gh secret list` shows only the secrets from 8.1.
+- [x] 9.1 Owner: delete the Render service `ynab-flow`. Verify that `https://ynab-flow.onrender.com/health` no longer answers from the app.
+- [x] 9.2 Unpublish GitHub Pages for the repository, with the owner's approval. Verify that `https://cm0s.github.io/ynab-flow/` returns 404.
+- [x] 9.3 Owner: optionally download a final backup from the Supabase dashboard, then delete the Supabase project. Delete the repository secrets that only the old hosting used. Verify that `gh secret list` shows only the secrets from 8.1.
 
 ## 10. regalek-infra
 
-- [ ] 10.1 In `cm0s/regalek-infra`, on a branch:
+- [x] 10.1 In `cm0s/regalek-infra`, on a branch:
   - in `docs/inventory.md`: add the `ynab` and `proton-bridge` rows (image, hostname, database, volumes, backup scope, token expiry), record `ynab` in the nightly backup list, and note the Bridge update and memory findings;
   - in `docs/runbooks/add-an-app.md`: replace the CI sketch with a link to ynab-flow's `deploy.yml`, and add the stable-hostname and proxy-subnet findings from 6.1.
 
@@ -145,7 +145,7 @@
 
 ## 11. Final checks
 
-- [ ] 11.1 Update the `receipt-ingestion` Purpose in `openspec/specs/receipt-ingestion/spec.md` so it no longer says "local" Bridge. Run `openspec validate deploy-to-coolify --strict`, `pytest tests/ -v`, `pnpm run lint`, `pnpm run test:flow` and `pnpm run build`. Verify that all pass and that `https://ynab.eforney.com` still reports the latest `main` commit.
+- [x] 11.1 Update the `receipt-ingestion` Purpose in `openspec/specs/receipt-ingestion/spec.md` so it no longer says "local" Bridge. Run `openspec validate deploy-to-coolify --strict`, `pytest tests/ -v`, `pnpm run lint`, `pnpm run test:flow` and `pnpm run build`. Verify that all pass and that `https://ynab.eforney.com` still reports the latest `main` commit.
 
 ## Workflow follow-up
 
