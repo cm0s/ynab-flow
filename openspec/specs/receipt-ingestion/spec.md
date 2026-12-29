@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Retrieve purchase receipts from the household's local Proton Mail Bridge mailboxes, read-only and incrementally, and turn them into structured purchase evidence without exposing credentials.
+Retrieve purchase receipts from the household's mailboxes through Proton Mail Bridge, which runs next to the app, read-only and incrementally, and turn them into structured purchase evidence without exposing credentials.
 
 ## Requirements
 
